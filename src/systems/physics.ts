@@ -86,11 +86,63 @@ export class PhysicsSystem {
     for (const b of boxes) {
       const cx = (b.minX + b.maxX) * 0.5;
       const cz = (b.minZ + b.maxZ) * 0.5;
-      const hx = Math.max(0.15, (b.maxX - b.minX) * 0.5);
-      const hz = Math.max(0.15, (b.maxZ - b.minZ) * 0.5);
-      const rb = this.world.createRigidBody(RAPIER.RigidBodyDesc.fixed().setTranslation(cx, 2.2, cz));
-      this.world.createCollider(RAPIER.ColliderDesc.cuboid(hx, 2.2, hz).setFriction(0.6), rb);
+      const minY = b.minY ?? 0;
+      const maxY = b.maxY ?? 4.4;
+      const cy = (minY + maxY) * 0.5;
+      const hx = Math.max(0.12, (b.maxX - b.minX) * 0.5);
+      const hy = Math.max(0.08, (maxY - minY) * 0.5);
+      const hz = Math.max(0.12, (b.maxZ - b.minZ) * 0.5);
+      const rb = this.world.createRigidBody(RAPIER.RigidBodyDesc.fixed().setTranslation(cx, cy, cz));
+      this.world.createCollider(RAPIER.ColliderDesc.cuboid(hx, hy, hz).setFriction(0.7), rb);
     }
+  }
+
+  public registerBoxCollider3D(
+    cx: number,
+    cy: number,
+    cz: number,
+    sx: number,
+    sy: number,
+    sz: number,
+    rotY = 0,
+    excludeFromCamRay = false
+  ): void {
+    if (!this.ready) return;
+    const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), rotY);
+    const rb = this.world.createRigidBody(
+      RAPIER.RigidBodyDesc.fixed()
+        .setTranslation(cx, cy, cz)
+        .setRotation({ x: q.x, y: q.y, z: q.z, w: q.w })
+    );
+    const col = this.world.createCollider(
+      RAPIER.ColliderDesc.cuboid(Math.max(0.05, sx * 0.5), Math.max(0.05, sy * 0.5), Math.max(0.05, sz * 0.5)).setFriction(0.82),
+      rb
+    );
+    if (excludeFromCamRay) this.cameraRayExclude.add(col.handle);
+  }
+
+  public registerRampCollider(
+    cx: number,
+    cy: number,
+    cz: number,
+    width: number,
+    thickness: number,
+    length: number,
+    yawY: number,
+    pitchX: number
+  ): void {
+    if (!this.ready) return;
+    const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(pitchX, yawY, 0, 'YXZ'));
+    const rb = this.world.createRigidBody(
+      RAPIER.RigidBodyDesc.fixed()
+        .setTranslation(cx, cy, cz)
+        .setRotation({ x: q.x, y: q.y, z: q.z, w: q.w })
+    );
+    const col = this.world.createCollider(
+      RAPIER.ColliderDesc.cuboid(width * 0.5, thickness * 0.5, length * 0.5).setFriction(0.95),
+      rb
+    );
+    this.cameraRayExclude.add(col.handle);
   }
 
   public registerShopPlatform(cx: number, cz: number, sx: number, sz: number, height: number, rotY: number): void {

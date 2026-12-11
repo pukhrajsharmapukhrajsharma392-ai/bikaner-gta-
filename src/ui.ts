@@ -27,6 +27,13 @@ import {
   renderVehicleMenu,
 } from './systems/menus';
 import { REFUEL_COST } from './systems/economy';
+import {
+  BIKANER_GIS_LANDMARKS,
+  BIKANER_GIS_ROADS,
+  GOAL_PARK_POLYGON,
+  PUBLIC_PARK_RESERVOIR_POLYGON,
+  SOORSAGAR_LAKE_POLYGON,
+} from './systems/bikaner_gis';
 import { formatOrderSummary, ShopCustomerAgent } from './traffic_customers';
 import {
   CarriedItem,
@@ -68,6 +75,7 @@ export interface UiCallbacks {
   onBuyVehicle: (vehicleId: string) => void;
   onRefuelVehicle: (vehicleId: string) => void;
   onSetNavTarget: (label: string, x: number, z: number) => void;
+  onFastTravel?: (label: string, x: number, z: number, yaw?: number) => boolean;
   onAudioSettingsChanged: () => void;
   onGraphicsSettingsChanged: (next: GraphicsSettings) => void;
   onSelectQuest: (questId: string) => void;
@@ -528,10 +536,27 @@ export class MarwariUI {
     ctx.fillStyle = '#e08943';
     ctx.fillRect(kg.x - 4, kg.y - 4, 8, 8);
 
-    // Junagarh Fort architectural block indicator
-    const jf = toMap(240 - 54, -210 - 24);
-    ctx.fillStyle = 'rgba(218, 128, 70, 0.72)';
-    ctx.fillRect(jf.x, jf.y, 108 * scale, 62 * scale);
+    // Junagarh Fort authentic fortified architectural rectangle (194m x 153m)
+    const jf = toMap(132, -324);
+    ctx.fillStyle = 'rgba(218, 128, 70, 0.78)';
+    ctx.fillRect(jf.x, jf.y, 194 * scale, 153 * scale);
+
+    // Real OSM GIS Water Polygons (Soorsagar Lake & Public Park Reservoir) + Goal Park on Minimap
+    const drawMiniPoly = (pts: ReadonlyArray<{ x: number; z: number }>, fillCol: string) => {
+      ctx.fillStyle = fillCol;
+      ctx.beginPath();
+      const p0 = toMap(pts[0].x, pts[0].z);
+      ctx.moveTo(p0.x, p0.y);
+      for (let i = 1; i < pts.length; i++) {
+        const pi = toMap(pts[i].x, pts[i].z);
+        ctx.lineTo(pi.x, pi.y);
+      }
+      ctx.closePath();
+      ctx.fill();
+    };
+    drawMiniPoly(SOORSAGAR_LAKE_POLYGON, 'rgba(54, 156, 204, 0.85)');
+    drawMiniPoly(PUBLIC_PARK_RESERVOIR_POLYGON, 'rgba(54, 156, 204, 0.8)');
+    drawMiniPoly(GOAL_PARK_POLYGON, 'rgba(72, 148, 74, 0.75)');
 
     for (const s of save.shops) {
       const p = toMap(s.x, s.z);
@@ -1613,7 +1638,16 @@ export class MarwariUI {
       const bFocus = document.createElement('button');
       bFocus.className = 'btn-sm';
       bFocus.textContent = 'Kote Gate';
-      zBtns.append(bIn, bOut, bCity, bFocus);
+      let selectedTravel = { name: 'Junagarh Qila (Suraj Pol)', x: 256, z: -156, yaw: 0 };
+      const bTravel = document.createElement('button');
+      bTravel.className = 'btn-sm btn-pri';
+      bTravel.textContent = '🚕 Safar: Junagarh';
+      bTravel.onclick = () => {
+        if (this.cb.onFastTravel?.(selectedTravel.name, selectedTravel.x, selectedTravel.z, selectedTravel.yaw)) {
+          this.closeModal();
+        }
+      };
+      zBtns.append(bIn, bOut, bCity, bFocus, bTravel);
       controls.appendChild(zBtns);
       body.appendChild(controls);
 
@@ -1622,19 +1656,30 @@ export class MarwariUI {
       quickBar.style.flexWrap = 'wrap';
       quickBar.style.gap = '6px';
       for (const lm of [
-        { name: 'Kote Gate', x: 0, z: 0 },
-        { name: 'Junagarh Qila (Suraj Pol)', x: 256, z: -170 },
-        { name: 'Bikaner Junction', x: -760, z: -4 },
-        { name: 'Sadul Ganj', x: 880, z: -180 },
-        { name: 'Laxminath Mandir', x: -280, z: -880 },
-        { name: 'Karni Nagar Mandi', x: 920, z: 920 },
-        { name: 'Ganga Shahar Gate', x: 0, z: 1450 },
+        { name: 'Kote Gate', x: 0, z: 0, fx: 0, fz: 22, fyaw: 0 },
+        { name: 'Junagarh Qila (Suraj Pol)', x: 256, z: -174.5, fx: 256, fz: -163.5, fyaw: 0 },
+        { name: 'Junagarh Interior (Holi Chowk)', x: 204, z: -252, fx: 204, fz: -242, fyaw: 0 },
+        { name: 'Soorsagar Lake', x: 400, z: -396, fx: 393.5, fz: -396, fyaw: -Math.PI * 0.52 },
+        { name: 'Goal Park', x: 349, z: -501, fx: 349, fz: -475, fyaw: 0 },
+        { name: 'Indira Fountain', x: 299, z: -4, fx: 299, fz: -21, fyaw: Math.PI },
+        { name: 'Collectorate', x: 606.5, z: -134.7, fx: 606.5, fz: -145, fyaw: Math.PI },
+        { name: 'Minerva Cinema', x: -74, z: -52, fx: -74, fz: -42, fyaw: 0 },
+        { name: 'Kuchilpura', x: 36.5, z: -902.7, fx: 36.5, fz: -896, fyaw: 0 },
+        { name: 'Hanuman Hatha', x: 858, z: -577, fx: 858, fz: -572, fyaw: 0 },
+        { name: 'Rathkhana Colony', x: 858, z: -101, fx: 858, fz: -96, fyaw: 0 },
+        { name: 'Public Park Reservoir', x: 780, z: 64, fx: 778, fz: 64, fyaw: -Math.PI * 0.5 },
+        { name: 'Ganga Museum', x: 1265, z: 339, fx: 1265, fz: 316, fyaw: Math.PI },
+        { name: 'Bikaner Junction', x: -760, z: -4, fx: -732, fz: -12, fyaw: Math.PI * 0.5 },
+        { name: 'Karni Nagar Mandi', x: 920, z: 920, fx: 916, fz: 920, fyaw: 0 },
+        { name: 'Ganga Shahar Gate', x: 0, z: 1450, fx: 0, fz: 1446, fyaw: 0 },
       ]) {
         const qb = document.createElement('button');
         qb.className = 'small-btn btn-sec';
         qb.textContent = `📍 ${lm.name}`;
         qb.onclick = () => {
           this.cb.onSetNavTarget(lm.name, lm.x, lm.z);
+          selectedTravel = { name: lm.name, x: lm.fx, z: lm.fz, yaw: lm.fyaw };
+          bTravel.textContent = `🚕 Safar: ${lm.name.length > 18 ? `${lm.name.slice(0, 16)}..` : lm.name}`;
           panX = lm.x * 0.5;
           panZ = lm.z * 0.5;
           zoom = Math.max(zoom, 0.35);
@@ -1700,13 +1745,47 @@ export class MarwariUI {
         ctx.arc(parikramaCenter.x, parikramaCenter.y, 1926 * zoom, 0, Math.PI * 2);
         ctx.stroke();
 
-        // Junagarh Fort Citadel Footprint at (240, -210)
-        const jf = toPx(240 - 54, -210 - 28);
+        // Connecting GIS Road Links (Soorsagar, Collectorate, Kuchilpura, Hanuman Hatha, Rathkhana, Public Park)
+        ctx.strokeStyle = '#6b6057';
+        ctx.lineWidth = Math.max(1.5, 8 * zoom);
+        for (const rd of BIKANER_GIS_ROADS) {
+          ctx.beginPath();
+          const p0 = toPx(rd.points[0].x, rd.points[0].z);
+          ctx.moveTo(p0.x, p0.y);
+          for (let i = 1; i < rd.points.length; i++) {
+            const pi = toPx(rd.points[i].x, rd.points[i].z);
+            ctx.lineTo(pi.x, pi.y);
+          }
+          ctx.stroke();
+        }
+
+        // Real OSM Water Polygons (Soorsagar Lake & Public Park Lake) + Goal Park
+        const drawMapPoly = (pts: ReadonlyArray<{ x: number; z: number }>, fillCol: string, strokeCol: string) => {
+          ctx.fillStyle = fillCol;
+          ctx.strokeStyle = strokeCol;
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          const p0 = toPx(pts[0].x, pts[0].z);
+          ctx.moveTo(p0.x, p0.y);
+          for (let i = 1; i < pts.length; i++) {
+            const pi = toPx(pts[i].x, pts[i].z);
+            ctx.lineTo(pi.x, pi.y);
+          }
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+        };
+        drawMapPoly(SOORSAGAR_LAKE_POLYGON, 'rgba(54, 156, 204, 0.88)', '#8fe0ff');
+        drawMapPoly(PUBLIC_PARK_RESERVOIR_POLYGON, 'rgba(54, 156, 204, 0.82)', '#8fe0ff');
+        drawMapPoly(GOAL_PARK_POLYGON, 'rgba(72, 148, 74, 0.78)', '#9be69d');
+
+        // Junagarh Fort Citadel Footprint at (x: 132..326, z: -324..-171)
+        const jf = toPx(132, -324);
         ctx.fillStyle = 'rgba(218, 128, 66, 0.86)';
         ctx.strokeStyle = '#f5cc7b';
         ctx.lineWidth = 1.5;
-        ctx.fillRect(jf.x, jf.y, Math.max(10, 108 * zoom), Math.max(7, 68 * zoom));
-        ctx.strokeRect(jf.x, jf.y, Math.max(10, 108 * zoom), Math.max(7, 68 * zoom));
+        ctx.fillRect(jf.x, jf.y, Math.max(12, 194 * zoom), Math.max(10, 153 * zoom));
+        ctx.strokeRect(jf.x, jf.y, Math.max(12, 194 * zoom), Math.max(10, 153 * zoom));
 
         const drawLabel = (wx: number, wz: number, text: string, col: string) => {
           const p = toPx(wx, wz);
@@ -1717,8 +1796,11 @@ export class MarwariUI {
         };
         drawLabel(0, 0, 'Kote Gate', '#f0b95b');
         drawLabel(240, -210, '★ Junagarh Qila', '#ffd682');
+        for (const lm of BIKANER_GIS_LANDMARKS) {
+          if (lm.id === 'lm_junagarh_anchor') continue;
+          drawLabel(lm.x, lm.z, lm.name, lm.category === 'water' ? '#8fe0ff' : '#d8c2a6');
+        }
         drawLabel(-760, -28, 'Bikaner Junction', '#d4b998');
-        drawLabel(880, -215, 'Sadul Ganj', '#d4b998');
         drawLabel(-280, -906, 'Laxminath Mandir', '#d4b998');
         drawLabel(940, 930, 'Karni Nagar Mandi', '#d4b998');
         drawLabel(0, 1450, 'Ganga Shahar Gate', '#d4b998');

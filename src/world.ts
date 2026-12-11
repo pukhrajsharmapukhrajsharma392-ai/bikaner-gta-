@@ -12,12 +12,28 @@ import { EnvironmentSystem } from './environment';
 import { createContactShadow, createSnackMesh } from './character';
 import { PhysicsSystem } from './systems/physics';
 import { buildJunagarhComplex, JunagarhRefs } from './junagarh';
+import {
+  BIKANER_GIS_ROADS,
+  distToGisRoads,
+  GOAL_PARK_POLYGON,
+  isPointInGisPolygon,
+  PUBLIC_PARK_RESERVOIR_POLYGON,
+  SOORSAGAR_LAKE_POLYGON,
+} from './systems/bikaner_gis';
+import { createJunagarhExteriorMaterials } from './systems/junagarh_materials';
+import {
+  BikanerCityGisRuntime,
+  buildBikanerGisCity,
+  isPointExcludedByRealGisZones,
+} from './systems/bikaner_city_gis';
 
 export interface ColliderBox {
   minX: number;
   maxX: number;
   minZ: number;
   maxZ: number;
+  minY?: number;
+  maxY?: number;
 }
 
 export interface ShopStations {
@@ -74,6 +90,7 @@ export interface WorldRefs {
   matkaPositions: THREE.Vector3[];
   lodDetails: THREE.Object3D[];
   junagarh: JunagarhRefs;
+  bikanerGis: BikanerCityGisRuntime;
 }
 
 const gltfLoader = new GLTFLoader();
@@ -848,6 +865,15 @@ export async function buildBikanerWorld(
       const dune =
         (Math.sin(vx * 0.012) * Math.cos(vz * 0.01) + 0.65 * Math.sin((vx + vz) * 0.008)) * 7.5 + 4.8;
       posAttr.setY(i, Math.max(0, dune * blend));
+    } else if (
+      isPointInGisPolygon(vx, vz, SOORSAGAR_LAKE_POLYGON, 52) ||
+      isPointInGisPolygon(vx, vz, PUBLIC_PARK_RESERVOIR_POLYGON, 52)
+    ) {
+      // Depress underlying ground cleanly below both lake beds (-3.4m) so zero desert triangles poke through water
+      posAttr.setY(i, -4.2);
+    } else if (rad < 1945) {
+      // Keep base terrain slightly below cityPlinth (0.012m) inside city footprint
+      posAttr.setY(i, -0.18);
     }
   }
   duneGeo.computeVertexNormals();
@@ -855,8 +881,26 @@ export async function buildBikanerWorld(
   ground.receiveShadow = true;
   scene.add(ground);
 
-  // 2. City Paved Plinth covering the 2 km Bikaner urban footprint cleanly
-  const cityPlinth = new THREE.Mesh(new THREE.CircleGeometry(1965, 72), paveMat);
+  // 2. City Paved Plinth covering 2 km Bikaner footprint, carved with exact OSM holes for Soorsagar & Public Park Lakes
+  const plinthOuter: THREE.Vector2[] = [];
+  for (let i = 0; i < 72; i++) {
+    const a = (i / 72) * Math.PI * 2;
+    plinthOuter.push(new THREE.Vector2(Math.cos(a) * 1965, Math.sin(a) * 1965));
+  }
+  if (THREE.ShapeUtils.isClockWise(plinthOuter)) plinthOuter.reverse();
+  const plinthShape = new THREE.Shape(plinthOuter);
+  const addLakeHoleToPlinth = (poly: Array<{ x: number; z: number }>) => {
+    const holePts = poly.map((p) => new THREE.Vector2(p.x, -p.z));
+    if (!THREE.ShapeUtils.isClockWise(holePts)) holePts.reverse();
+    const hole = new THREE.Path();
+    hole.setFromPoints(holePts);
+    hole.closePath();
+    plinthShape.holes.push(hole);
+  };
+  addLakeHoleToPlinth(SOORSAGAR_LAKE_POLYGON);
+  addLakeHoleToPlinth(PUBLIC_PARK_RESERVOIR_POLYGON);
+
+  const cityPlinth = new THREE.Mesh(new THREE.ShapeGeometry(plinthShape, 1), paveMat);
   cityPlinth.rotation.x = -Math.PI * 0.5;
   cityPlinth.position.y = 0.012;
   cityPlinth.receiveShadow = true;
@@ -1060,15 +1104,26 @@ export async function buildBikanerWorld(
   addBoxCollider(colliders, -4.5, 0, 3.6, 4.2);
   addBoxCollider(colliders, 4.5, 0, 3.6, 4.2);
 
-  // 6. Monumental Realistic Junagarh Fort Complex (240, 0, -210) facing Junagarh Boulevard
-  const junagarh = buildJunagarhComplex(scene, env, 240, -210, stuccoMat, colliders, maxAnisotropy);
+  // 6. Monumental Photorealistic Junagarh Fort Complex (x: 132..326, z: -324..-171) facing Junagarh Boulevard
+  const junagarh = await buildJunagarhComplex(scene, env, 240, -210, stuccoMat, colliders, maxAnisotropy, physics);
+  const junaMats = createJunagarhExteriorMaterials(maxAnisotropy);
+  const bikanerGis = await buildBikanerGisCity(
+    scene,
+    env,
+    roadMat,
+    paveMat,
+    sandstoneMat,
+    lineMat,
+    junaMats,
+    colliders
+  );
   const junaRoadSign = new THREE.Mesh(
     new THREE.PlaneGeometry(5.6, 1.35),
     new THREE.MeshBasicMaterial({ map: makeMarwariSignTexture('Junagarh Qila — Suraj Pol', 'Maharaja Rai Singhji (1589 AD)') })
   );
-  junaRoadSign.position.set(258, 3.4, -166.5);
+  junaRoadSign.position.set(272, 3.4, -166.5);
   scene.add(junaRoadSign);
-  for (const px of [255.6, 260.4]) {
+  for (const px of [269.6, 274.4]) {
     const post = new THREE.Mesh(new THREE.BoxGeometry(0.26, 3.4, 0.26), trimStoneMat);
     post.position.set(px, 1.7, -166.55);
     scene.add(post);
@@ -1241,12 +1296,17 @@ export async function buildBikanerWorld(
       if (Math.abs(Math.abs(x) - 1350) < 15 + pad && Math.abs(z) < 1365) return true;
       if (Math.abs(Math.abs(z) - 1350) < 15 + pad && Math.abs(x) < 1365) return true;
       if (Math.abs(Math.hypot(x, z) - 1926) < 15 + pad) return true;
+      if (distToGisRoads(x, z, BIKANER_GIS_ROADS) < pad + 5.5) return true;
       return false;
     };
 
     const hitsLandmark = (x: number, z: number) => {
       if (Math.abs(x) < 96 && Math.abs(z) < 96) return true; // Keep Kote Gate starter market clean
-      if (Math.hypot(x - 240, z + 210) < 96) return true; // Junagarh Fort clearance
+      if (x >= 114 && x <= 333 && z >= -333 && z <= -165) return true; // Expanded historic Junagarh Fort & moat glacis
+      if (isPointInGisPolygon(x, z, SOORSAGAR_LAKE_POLYGON, 24)) return true; // Soorsagar Lake + ghat promenade
+      if (isPointInGisPolygon(x, z, GOAL_PARK_POLYGON, 16)) return true; // Goal Park OSM footprint
+      if (isPointInGisPolygon(x, z, PUBLIC_PARK_RESERVOIR_POLYGON, 24)) return true; // Public Park reservoir
+      if (isPointExcludedByRealGisZones(x, z)) return true; // Collectorate, Kuchilpura, Hanuman Hatha, Rathkhana, Minerva, Museums
       if (Math.hypot(x + 760, z + 28) < 48) return true; // Bikaner Junction
       if (Math.hypot(x + 280, z + 906) < 36) return true; // Laxminath Mandir
       if (Math.hypot(x - 880, z + 215) < 34) return true; // Sadul Ganj Park
@@ -2274,6 +2334,13 @@ export async function buildBikanerWorld(
   addMatkaStand(akharaGroup, -2.55, 0.0, 1.5);
   matkaPositions.push(new THREE.Vector3(14 - 2.55, 0, -14 + 1.5));
 
+  // Junagarh Fort Courtyard Heritage Pyaau (Chilled Drinking Water Matka Stations)
+  const junaPyaau = new THREE.Group();
+  addMatkaStand(junaPyaau, 250.5, 0.14, -182.5);
+  addMatkaStand(junaPyaau, 194.5, 0.14, -242.5);
+  scene.add(junaPyaau);
+  matkaPositions.push(new THREE.Vector3(250.5, 0.14, -182.5), new THREE.Vector3(194.5, 0.14, -242.5));
+
   const utilityGroup = new THREE.Group();
   const utilPoleMat = new THREE.MeshStandardMaterial({ color: 0x3b3530, metalness: 0.55, roughness: 0.45 });
   const wireMat = new THREE.LineBasicMaterial({ color: 0x1e1a18, transparent: true, opacity: 0.75 });
@@ -2352,6 +2419,7 @@ export async function buildBikanerWorld(
     matkaPositions,
     lodDetails,
     junagarh,
+    bikanerGis,
   };
 }
 

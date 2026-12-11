@@ -557,7 +557,8 @@ export class CitySimulation {
     onSpeech: (ev: CustomerSpeechEvent) => void,
     onTransaction: (shopId: string, earned: number, satisfaction: number, repDelta: number, missed?: boolean) => void,
     colliders: ColliderBox[] = [],
-    hornPos: THREE.Vector3 | null = null
+    hornPos: THREE.Vector3 | null = null,
+    shouldYieldSignal?: (axis: 'ns' | 'ew', posCoord: number, laneCoord: number, dir: 1 | -1) => boolean
   ): void {
     const hour = save.timeOfDayMinutes / 60;
     const marketOpen = hour >= 6.5 && hour <= 22.0;
@@ -675,13 +676,14 @@ export class CitySimulation {
       }
     }
 
-    // 3. Road traffic
+    // 3. Road traffic (yields to pedestrians AND animated red/yellow intersection traffic signals!)
     for (const t of this.traffic) {
       const distPlayer =
         t.axis === 'ew'
           ? Math.hypot(playerPos.x - t.posCoord, playerPos.z - t.laneCoord)
           : Math.hypot(playerPos.x - t.laneCoord, playerPos.z - t.posCoord);
-      const moveSpeed = distPlayer < 4.8 ? 0 : t.speed;
+      const redLight = shouldYieldSignal ? shouldYieldSignal(t.axis, t.posCoord, t.laneCoord, t.dir) : false;
+      const moveSpeed = distPlayer < 4.8 || redLight ? 0 : t.speed;
       t.posCoord += t.dir * moveSpeed * dt;
       if (t.posCoord > t.maxRange) t.posCoord = t.minRange;
       if (t.posCoord < t.minRange) t.posCoord = t.maxRange;

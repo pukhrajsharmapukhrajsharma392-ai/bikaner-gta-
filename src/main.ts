@@ -3,7 +3,14 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import type { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { AudioEngine, SurfaceKind } from './audio';
+import {
+  createBikanerCinematicPass,
+  probeWebGPUBackend,
+  WebGPUProbeReport,
+} from './systems/bikaner_renderer';
+import { stepVehicleDynamics } from './systems/vehicle_physics';
 import {
   applyCharacterAppearance,
   ArticulatedCharacter,
@@ -16,7 +23,7 @@ import {
   updateFirstPersonHands,
 } from './character';
 import { EnvironmentSystem } from './environment';
-import { animateJunagarhFlag } from './junagarh';
+import { JunagarhRefs } from './junagarh';
 import {
   CHAPTERS,
   DIALOGUE_DB,
@@ -82,6 +89,12 @@ class BikaneriDhandhaGame {
   private composer!: EffectComposer;
   private renderTarget!: THREE.WebGLRenderTarget;
   private bloomPass!: UnrealBloomPass;
+  private cinematicPass!: ShaderPass;
+  private webgpuProbe: WebGPUProbeReport = {
+    supported: false,
+    activeBackend: 'webgl2',
+    adapterInfo: 'WebGL2 MSAA Active',
+  };
   private usePostProcessing = true;
   private scene!: THREE.Scene;
   private camera!: THREE.PerspectiveCamera;
@@ -142,6 +155,7 @@ class BikaneriDhandhaGame {
   private actionAnim: AnimState | null = null;
   private actionAnimTimer = 0;
   private activeShopCache: ShopData | null = null;
+  private discoveredFortPois = new Set<string>();
 
   private worldReady = false;
   private pendingStartMode: 'new' | 'continue' | null = null;
@@ -186,7 +200,13 @@ class BikaneriDhandhaGame {
     );
     this.bloomPass = bloomPass;
     this.composer.addPass(bloomPass);
+    this.cinematicPass = createBikanerCinematicPass();
+    this.composer.addPass(this.cinematicPass);
     this.composer.addPass(new OutputPass());
+
+    void probeWebGPUBackend().then((r) => {
+      this.webgpuProbe = r;
+    });
 
     this.quests = new QuestSystem(
       this.bus,
@@ -371,6 +391,7 @@ class BikaneriDhandhaGame {
         this.save.navTarget = { label: lbl, x, z };
         this.ui.showToast(`Manzil Tay: ${lbl}`);
       },
+      onFastTravel: (lbl, x, z, yaw) => this.handleFastTravel(lbl, x, z, yaw),
       onAudioSettingsChanged: () => {
         this.save.audioSettings = { ...this.audio.settings };
         void this.persistSave(false);
@@ -523,6 +544,9 @@ class BikaneriDhandhaGame {
     }
     if (this.bloomPass) {
       this.bloomPass.enabled = settings.effects;
+    }
+    if (this.cinematicPass) {
+      this.cinematicPass.enabled = settings.effects && settings.preset !== 'low';
     }
   }
 
@@ -1018,10 +1042,25 @@ class BikaneriDhandhaGame {
       this.navBeacon.visible = false;
     }
 
-    // 11. Camera, Environment, Junagarh Flag, Customers, HUD
+    // 11. Camera, Environment, Junagarh & GIS Bikaner Streaming, Traffic Signals, HUD
     this.updateCamera(dt);
+    this.env.setDrivingMode(Boolean(this.activeVehicle));
     this.env.update(this.save.timeOfDayMinutes, this.save.weather, this.playerPos, dt);
-    animateJunagarhFlag(this.world.junagarh, performance.now() * 0.001);
+    const nowSec = performance.now() * 0.001;
+    this.world.junagarh.update(dt, nowSec, this.playerPos, this.save.timeOfDayMinutes);
+    this.world.bikanerGis.update(
+      dt,
+      nowSec,
+      this.playerPos,
+      this.env.getSunDir(),
+      this.env.getSkyTopColor(),
+      this.env.getSkyHorizonColor(),
+      this.env.getSunColor(),
+      this.save.weather === 'rain',
+      this.save.weather === 'dusty',
+      this.save.graphicsSettings.effects && this.save.graphicsSettings.preset !== 'low',
+      this.save.graphicsSettings.viewDistance
+    );
     this.citySim.update(
       dt,
       this.save,
@@ -1041,7 +1080,9 @@ class BikaneriDhandhaGame {
         this.handleCustomerTransactionCallback(shopId, earned, satisfaction, repDelta, missed);
       },
       this.world.colliders,
-      this.hornAlertPos
+      this.hornAlertPos,
+      (axis, posCoord, laneCoord, dir) =>
+        this.world.bikanerGis.shouldYieldAtIntersection(axis, posCoord, laneCoord, dir, nowSec)
     );
 
     this.checkChapterProgress();
@@ -1129,6 +1170,49 @@ class BikaneriDhandhaGame {
         }
       }
     }
+  }
+
+  private handleFastTravel(lbl: string, x: number, z: number, yaw?: number): boolean {
+    if (this.activeVehicle) {
+      this.ui.showToast('Pehle gaadi se utaro [E]!');
+      return false;
+    }
+    if (this.carried) {
+      this.ui.showToast('Haath mein saman hai — pehle [Q] se chhodo!');
+      return false;
+    }
+    const clamped = this.clampToBikanerRadius(x, z);
+    const floorY = this.world?.junagarh?.sampleFloorY?.(clamped.x, clamped.z, 0) ?? 0;
+    this.playerPos.set(clamped.x, floorY, clamped.z);
+    this.playerVelY = 0;
+    this.onGround = true;
+    this.physics.teleportPlayer(clamped.x, floorY, clamped.z);
+    this.playerChar.root.position.copy(this.playerPos);
+    if (typeof yaw === 'number') {
+      this.camYaw = yaw;
+      this.playerChar.root.rotation.y = yaw;
+      this.prevCharYaw = yaw;
+    }
+    const nowS = performance.now() * 0.001;
+    this.world?.junagarh?.update(0.25, nowS, this.playerPos, this.save.timeOfDayMinutes);
+    this.world?.bikanerGis?.update(
+      0.25,
+      nowS,
+      this.playerPos,
+      this.env.getSunDir(),
+      this.env.getSkyTopColor(),
+      this.env.getSkyHorizonColor(),
+      this.env.getSunColor(),
+      this.save.weather === 'rain',
+      this.save.weather === 'dusty',
+      this.save.graphicsSettings.effects && this.save.graphicsSettings.preset !== 'low',
+      this.save.graphicsSettings.viewDistance
+    );
+    this.save.navTarget = { label: lbl, x: clamped.x, z: clamped.z };
+    this.audio.playSfx('click', 0.75);
+    this.ui.showToast(`Auto-Safar: ${lbl} pahunch gaye!`);
+    this.updateWindowGameState();
+    return true;
   }
 
   private findActiveShopNearPlayer(): ShopData | null {
@@ -1258,14 +1342,15 @@ class BikaneriDhandhaGame {
       this.onGround = res.grounded;
       if (this.onGround && this.playerVelY < 0) this.playerVelY = 0;
     } else {
-      const resolved = this.resolveCollisions(this.playerPos.x + dxMove, this.playerPos.z + dzMove, 0.4);
+      const resolved = this.resolveCollisions(this.playerPos.x + dxMove, this.playerPos.z + dzMove, 0.4, this.playerPos.y);
       const clamped = this.clampToBikanerRadius(resolved.x, resolved.z);
       this.playerPos.x = clamped.x;
       this.playerPos.z = clamped.z;
+      const floorY = this.world.junagarh.sampleFloorY?.(clamped.x, clamped.z, this.playerPos.y) ?? 0;
       this.playerVelY -= 18 * dt;
       this.playerPos.y += this.playerVelY * dt;
-      if (this.playerPos.y <= 0) {
-        this.playerPos.y = 0;
+      if (this.playerPos.y <= floorY) {
+        this.playerPos.y = floorY;
         this.playerVelY = 0;
         this.onGround = true;
       }
@@ -1319,41 +1404,15 @@ class BikaneriDhandhaGame {
 
     if (v.data.fuel <= 0.1) throttle = 0;
 
-    if (throttle > 0) {
-      v.speed = Math.min(v.data.maxSpeed, v.speed + v.data.accel * dt);
-    } else if (throttle < 0) {
-      v.speed = Math.max(-7, v.speed - v.data.accel * 1.4 * dt);
-    } else {
-      v.speed *= Math.pow(0.18, dt);
-      if (Math.abs(v.speed) < 0.1) v.speed = 0;
-    }
-
-    if (Math.abs(v.speed) > 0.2) {
-      const turnRate = 2.1 * (v.speed >= 0 ? 1 : -1) * Math.min(1, Math.abs(v.speed) / 5);
-      v.data.rotY += steer * turnRate * dt;
-      v.data.fuel = Math.max(0, v.data.fuel - dt * 0.45);
-    }
-
-    const fwdX = Math.sin(v.data.rotY);
-    const fwdZ = Math.cos(v.data.rotY);
-    const nx = v.root.position.x + fwdX * v.speed * dt;
-    const nz = v.root.position.z + fwdZ * v.speed * dt;
-    const res = this.resolveCollisions(nx, nz, 1.05);
-    if (Math.hypot(res.x - nx, res.z - nz) > 0.05) {
-      v.speed *= -0.25;
-    }
-    const clampedVeh = this.clampToBikanerRadius(res.x, res.z, 1990);
-    v.root.position.set(clampedVeh.x, 0, clampedVeh.z);
-    v.root.rotation.y = v.data.rotY;
-    v.data.x = v.root.position.x;
-    v.data.z = v.root.position.z;
-
-    for (const w of v.wheels) {
-      w.rotation.x += v.speed * dt * 2.8;
-    }
-    if (v.steerPivot) {
-      v.steerPivot.rotation.z = steer * 0.32;
-    }
+    stepVehicleDynamics(
+      v,
+      throttle,
+      steer,
+      this.save.weather === 'rain',
+      dt,
+      (nx, nz, r, py) => this.resolveCollisions(nx, nz, r, py),
+      (x, z, maxR) => this.clampToBikanerRadius(x, z, maxR)
+    );
 
     this.playerPos.copy(v.root.position);
     if (v.data.type !== 'sedan') {
@@ -1378,10 +1437,13 @@ class BikaneriDhandhaGame {
     document.getElementById('veh-fuel')!.textContent = `Fuel: ${Math.round(v.data.fuel)}%`;
   }
 
-  private resolveCollisions(nx: number, nz: number, radius: number): { x: number; z: number } {
+  private resolveCollisions(nx: number, nz: number, radius: number, playerY = 0): { x: number; z: number } {
     let x = nx;
     let z = nz;
     for (const b of this.world.colliders) {
+      if (b.minY !== undefined && b.maxY !== undefined) {
+        if (playerY + 1.55 <= b.minY || playerY + 0.3 >= b.maxY) continue;
+      }
       const closestX = Math.max(b.minX, Math.min(x, b.maxX));
       const closestZ = Math.max(b.minZ, Math.min(z, b.maxZ));
       const dx = x - closestX;
@@ -1467,7 +1529,7 @@ class BikaneriDhandhaGame {
     const px = this.playerPos.x;
     const pz = this.playerPos.z;
     let best: InteractableTarget | null = null;
-    let bestDist = 4.2;
+    let bestDist = 5.6;
 
     const consider = (t: InteractableTarget, maxD = 2.6) => {
       const d = Math.hypot(t.x - px, t.z - pz);
@@ -1652,8 +1714,9 @@ class BikaneriDhandhaGame {
       }
     }
 
-    // 3d. Physical Hinged Doors (for owned houses or shops)
+    // 3d. Physical Hinged Doors (for owned houses, shops & Junagarh Pols)
     for (const door of this.physics.doors) {
+      if (Math.abs(door.hingePos.y - this.playerPos.y) > 2.8) continue;
       const unownedHouse = this.save.houses.some((h) => !h.owned && `door_${h.id}` === door.id);
       if (unownedHouse) continue;
       const cx = door.hingePos.x + Math.cos(-door.currentAngle) * (door.width * 0.5);
@@ -1667,7 +1730,7 @@ class BikaneriDhandhaGame {
           z: cz,
           refId: door.id,
         },
-        1.95
+        door.height > 3.2 ? 3.2 : 1.95
       );
     }
 
@@ -1751,19 +1814,38 @@ class BikaneriDhandhaGame {
       );
     }
 
-    // 7. Monumental Heritage Landmark: Junagarh Fort Suraj Pol
-    if (this.world.junagarh) {
-      consider(
-        {
-          id: 'lm_junagarh',
-          kind: 'landmark',
-          label: 'Junagarh Qila — Suraj Pol (1589 AD)',
-          x: this.world.junagarh.surajPolPos.x,
-          z: this.world.junagarh.surajPolPos.z,
-          refId: 'junagarh',
-        },
-        6.5
-      );
+    // 7. Heritage Monument, Palace & Real GIS City Landmark POIs
+    const jg: JunagarhRefs | undefined = this.world.junagarh;
+    if (jg) {
+      for (const poi of jg.pois) {
+        if (Math.abs(poi.y - this.playerPos.y) > 2.8) continue;
+        consider(
+          {
+            id: `lm_${poi.id}`,
+            kind: 'landmark',
+            label: poi.label,
+            x: poi.x,
+            z: poi.z,
+            refId: poi.id,
+          },
+          poi.radius ?? 4.5
+        );
+      }
+    }
+    if (this.world.bikanerGis && this.playerPos.y < 2.2) {
+      for (const cp of this.world.bikanerGis.cityPois) {
+        consider(
+          {
+            id: `city_${cp.id}`,
+            kind: 'landmark',
+            label: cp.label,
+            x: cp.x,
+            z: cp.z,
+            refId: cp.id,
+          },
+          cp.radius
+        );
+      }
     }
 
     return best;
@@ -1932,14 +2014,23 @@ class BikaneriDhandhaGame {
     } else if (t.kind === 'exercise') {
       this.handleExercise();
     } else if (t.kind === 'landmark') {
+      const poi =
+        this.world.junagarh?.pois.find((p) => p.id === t.refId) ??
+        this.world.bikanerGis?.cityPois.find((p) => p.id === t.refId);
       this.audio.playSfx('bell', 0.65);
-      this.save.stats.mood = Math.min(100, this.save.stats.mood + 6);
-      this.save.stats.xp += 15;
+      if (!this.discoveredFortPois.has(t.refId)) {
+        this.discoveredFortPois.add(t.refId);
+        this.save.stats.mood = Math.min(100, this.save.stats.mood + 5);
+        this.save.stats.xp += 15;
+        this.ui.showToast(`${poi?.title ?? 'Junagarh Qila darshan'} (+15 XP • +5 Mood)`);
+      } else {
+        this.ui.showToast(poi?.title ?? 'Junagarh Qila Darshan');
+      }
       this.ui.showSubtitle(
-        'Junagarh Qila — Suraj Pol',
-        '1589 AD mein Maharaja Rai Singhji dwara banwayo gayo Bikaner ro ajeeb aur ajay Junagarh Qila!'
+        poi?.title ?? 'Junagarh Qila — Suraj Pol',
+        poi?.description ??
+          '1589 AD mein Maharaja Rai Singhji dwara banwayo gayo Bikaner ro ajeeb aur ajay Junagarh Qila!'
       );
-      this.ui.showToast('Junagarh Qila darshan (+15 XP • +6 Mood)');
     }
   }
 
@@ -2898,6 +2989,11 @@ class BikaneriDhandhaGame {
           y: Math.round(this.playerPos.y * 100) / 100,
           z: Math.round(this.playerPos.z * 100) / 100,
         },
+        junagarhZones: this.world?.junagarh?.getStreamStats?.().activeZones ?? [],
+        junagarhNpcs: this.world?.junagarh?.getStreamStats?.().npcCount ?? 0,
+        renderBackend: this.webgpuProbe.adapterInfo,
+        visibleGisChunks:
+          this.world?.bikanerGis?.chunks.filter((c) => c.group.visible).map((c) => c.id) ?? [],
       };
     }
   }
@@ -2937,10 +3033,25 @@ class BikaneriDhandhaGame {
       resume: () => {
         this.paused = false;
       },
-      teleport: (x: number, z: number) => {
-        this.playerPos.set(x, 0, z);
-        this.physics.teleportPlayer(x, 0, z);
+      teleport: (x: number, z: number, y = 0) => {
+        this.playerPos.set(x, y, z);
+        this.physics.teleportPlayer(x, y, z);
         this.playerChar.root.position.copy(this.playerPos);
+        const nowS = performance.now() * 0.001;
+        this.world?.junagarh?.update(0.25, nowS, this.playerPos, this.save.timeOfDayMinutes);
+        this.world?.bikanerGis?.update(
+          0.25,
+          nowS,
+          this.playerPos,
+          this.env.getSunDir(),
+          this.env.getSkyTopColor(),
+          this.env.getSkyHorizonColor(),
+          this.env.getSunColor(),
+          this.save.weather === 'rain',
+          this.save.weather === 'dusty',
+          this.save.graphicsSettings.effects && this.save.graphicsSettings.preset !== 'low',
+          this.save.graphicsSettings.viewDistance
+        );
         this.updateWindowGameState();
       },
       toggleCamera: () => this.toggleCamera(),

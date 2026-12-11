@@ -470,6 +470,16 @@ export function getLocalityName(x: number, z: number): string {
   const r = Math.hypot(x, z);
   if (r < 28) return 'Kote Gate Chowk';
   if (Math.hypot(x - 240, z + 210) < 120) return 'Junagarh Qila Parisar';
+  if (Math.hypot(x - 459, z + 439) < 115) return 'Soorsagar Lake (Sur Sagar)';
+  if (Math.hypot(x - 349, z + 501) < 55) return 'Goal Park, Bikaner';
+  if (Math.hypot(x - 299, z + 4) < 35) return 'Indira / Sardul Fountain Circle';
+  if (Math.hypot(x - 606.5, z + 134.7) < 75) return 'District Collectorate Parisar';
+  if (Math.hypot(x - 852.6, z - 63.7) < 110) return 'Public Park & Reservoir';
+  if (Math.hypot(x - 858, z + 101) < 95) return 'Rathkhana Colony';
+  if (Math.hypot(x - 858, z + 577) < 105) return 'Hanuman Hatha, Bikaner';
+  if (Math.hypot(x - 36.5, z + 902.7) < 110) return 'Kuchilpura Mohalla';
+  if (Math.hypot(x + 74, z + 52) < 42) return 'Minerva Cinema (KEM Rd)';
+  if (Math.hypot(x - 1265, z - 339) < 110) return 'Museum Circle (Ganga Museum)';
   if (Math.hypot(x + 760, z + 4) < 130) return 'Bikaner Junction Station';
   if (Math.hypot(x - 880, z + 180) < 160) return 'Sadul Ganj & Public Park';
   if (Math.hypot(x + 280, z + 880) < 165) return 'Shri Laxminath Mandir Marg';

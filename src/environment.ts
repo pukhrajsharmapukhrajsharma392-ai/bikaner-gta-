@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { WeatherType } from './types';
+import { RoadPuddleUniforms, upgradeRoadMaterialWithPuddles } from './systems/bikaner_renderer';
 
 interface SkyKeyframe {
   hour: number;
@@ -90,6 +91,27 @@ export class EnvironmentSystem {
   private tmpColorA = new THREE.Color();
   private tmpColorB = new THREE.Color();
   private tmpSunDir = new THREE.Vector3(0.4, 0.7, 0.5).normalize();
+  public readonly roadPuddleUniforms: RoadPuddleUniforms = {
+    uRainWetness: { value: 0 },
+    uTime: { value: 0 },
+  };
+  private currentDrivingMode = false;
+
+  public getSunDir(): THREE.Vector3 {
+    return this.tmpSunDir;
+  }
+  public getSkyTopColor(): THREE.Color {
+    return this.skyMat.uniforms.topColor.value;
+  }
+  public getSkyHorizonColor(): THREE.Color {
+    return this.skyMat.uniforms.horizonColor.value;
+  }
+  public getSunColor(): THREE.Color {
+    return this.skyMat.uniforms.sunColor.value;
+  }
+  public setDrivingMode(driving: boolean): void {
+    this.currentDrivingMode = driving;
+  }
 
   constructor(private scene: THREE.Scene) {
     this.particleTex = createSoftParticleTexture();
@@ -339,6 +361,7 @@ export class EnvironmentSystem {
 
   public registerRoadMaterial(mat: THREE.MeshStandardMaterial): void {
     this.roadMaterials.push(mat);
+    upgradeRoadMaterialWithPuddles(mat, this.roadPuddleUniforms);
   }
 
   public emitCookingParticle(pos: THREE.Vector3, isBurnt: boolean): void {
@@ -437,8 +460,20 @@ export class EnvironmentSystem {
       Math.max(9, sunElev * 62),
       Math.sin(sunAz) * 52
     );
-    this.sunLight.position.copy(playerPos).add(sunOffset);
-    this.sunLight.target.position.copy(playerPos);
+    // Adaptive texel-snapped shadow cascade frustum (tight crisp foot shadows vs wide driving shadow reach)
+    const desiredFrustum = this.currentDrivingMode ? 72 : 46;
+    if (Math.abs(this.sunLight.shadow.camera.right - desiredFrustum) > 1) {
+      this.sunLight.shadow.camera.left = -desiredFrustum;
+      this.sunLight.shadow.camera.right = desiredFrustum;
+      this.sunLight.shadow.camera.top = desiredFrustum;
+      this.sunLight.shadow.camera.bottom = -desiredFrustum;
+      this.sunLight.shadow.camera.updateProjectionMatrix();
+    }
+    const snapStep = (desiredFrustum * 2) / 1024;
+    const snapX = Math.round(playerPos.x / snapStep) * snapStep;
+    const snapZ = Math.round(playerPos.z / snapStep) * snapStep;
+    this.sunLight.position.set(snapX + sunOffset.x, sunOffset.y, snapZ + sunOffset.z);
+    this.sunLight.target.position.set(snapX, 0, snapZ);
     this.fillLight.position.set(playerPos.x - sunOffset.x * 0.6, 22, playerPos.z - sunOffset.z * 0.6);
     this.skyMesh.position.copy(playerPos);
 
@@ -538,7 +573,12 @@ export class EnvironmentSystem {
       em.mat.emissiveIntensity = 0.04 + lampFactor * em.maxEmissive;
     }
 
-    // Road specular sheen during rain (wet asphalt reflects the sky IBL!)
+    // Road specular sheen & rain puddle GLSL uniform transitions
+    const targetWet = weather === 'rain' ? 1.0 : 0.0;
+    this.roadPuddleUniforms.uRainWetness.value +=
+      (targetWet - this.roadPuddleUniforms.uRainWetness.value) * Math.min(1, dt * 1.4);
+    this.roadPuddleUniforms.uTime.value = this.elapsed;
+
     const targetRough = weather === 'rain' ? 0.16 : 0.82;
     const targetEnv = weather === 'rain' ? 1.45 : 0.75;
     for (const rm of this.roadMaterials) {

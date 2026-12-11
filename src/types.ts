@@ -423,7 +423,7 @@ export interface GameHandle {
   sim(seconds: number): void;
   pause(): void;
   resume(): void;
-  teleport(x: number, z: number): void;
+  teleport(x: number, z: number, y?: number): void;
   toggleCamera(): CameraMode;
 }
 

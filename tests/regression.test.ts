@@ -1,5 +1,18 @@
 import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import test from 'node:test';
+import {
+  BIKANER_GIS_LANDMARKS,
+  BIKANER_GIS_ROADS,
+  distToGisRoads,
+  isPointInGisPolygon,
+  JUNAGARH_GIS_ORIGIN,
+  projectLatLonToWorld,
+  PUBLIC_PARK_RESERVOIR_POLYGON,
+  SOORSAGAR_LAKE_POLYGON,
+} from '../src/systems/bikaner_gis';
+import { evaluateJunagarhFloorY } from '../src/systems/junagarh_math';
 import { getLocalityName } from '../src/marwari';
 import {
   clearSavedGame,
@@ -188,4 +201,78 @@ test('Graphics presets and 2 km Bikaner locality lookup return valid expected me
 
   assert.equal(getLocalityName(0, 0), 'Kote Gate Chowk');
   assert.equal(getLocalityName(240, -180), 'Junagarh Qila Parisar');
+});
+
+test('Junagarh Fort multi-level floor & stair ramp evaluator and Blender GLB bundle are valid', () => {
+  const ramps = [
+    { minX: 177.8, maxX: 181.2, minZ: -266.8, maxZ: -260.2, yStart: 0.16, yEnd: 4.16, axis: 'z_neg' as const },
+    { minX: 246.3, maxX: 249.7, minZ: -283.8, maxZ: -277.2, yStart: 4.16, yEnd: 8.16, axis: 'z_neg' as const },
+  ];
+
+  // Outside fort vs Ground Courtyard vs Open Sky Courtyards vs Upper Palace Floors
+  assert.equal(evaluateJunagarhFloorY(0, 0, 0, ramps), 0);
+  assert.equal(evaluateJunagarhFloorY(204, -252, 0.2, ramps), 0.14);
+  // Holi Chowk center stays open-to-sky (no Level 2 slab over central marble courtyard!)
+  assert.equal(evaluateJunagarhFloorY(204, -252, 8.16, ramps), 0.14);
+  assert.ok(Math.abs(evaluateJunagarhFloorY(179.5, -263.5, 2.1, ramps) - 2.16) < 0.06);
+  assert.equal(evaluateJunagarhFloorY(199, -285, 4.16, ramps), 4.16);
+  assert.ok(Math.abs(evaluateJunagarhFloorY(248, -280.5, 6.2, ramps) - 6.16) < 0.06);
+  // South Hawa Mahal Roof Promenade & Badal Mahal Wing on Level 2
+  assert.equal(evaluateJunagarhFloorY(205, -220, 8.16, ramps), 8.16);
+  assert.equal(evaluateJunagarhFloorY(254, -261, 8.16, ramps), 8.16);
+
+  // Verify all 8 Blender-exported binary glTF (.glb) architectural & exhibit assets
+  const expectedGlbs = [
+    'suraj_pol_elephant.glb',
+    'spiked_pol_door.glb',
+    'jharokha_carved.glb',
+    'chhatri_dome.glb',
+    'cusped_arch_pillar.glb',
+    'sandstone_stair_flight.glb',
+    'ww1_biplane_exhibit.glb',
+    'royal_swing_jhoola.glb',
+  ];
+  for (const name of expectedGlbs) {
+    const p = resolve(process.cwd(), 'assets/models/junagarh', name);
+    assert.equal(existsSync(p), true, `Missing GLB asset: ${name}`);
+    const header = readFileSync(p).subarray(0, 4).toString('ascii');
+    assert.equal(header, 'glTF', `Invalid glTF magic header in ${name}`);
+  }
+});
+
+test('Bikaner GIS projection, Soorsagar OSM polygon, locality names, and city GLB landmarks validate', () => {
+  // Exact anchor projection at Junagarh Fort (28.02222 N, 73.31800 E) -> (229, -247)
+  const junaProj = projectLatLonToWorld(JUNAGARH_GIS_ORIGIN.lat, JUNAGARH_GIS_ORIGIN.lon);
+  assert.equal(junaProj.x, 229);
+  assert.equal(junaProj.z, -247);
+
+  // Soorsagar Lake polygon centroid (459, -439) inside lake & Junagarh outside lake
+  assert.equal(isPointInGisPolygon(459, -439, SOORSAGAR_LAKE_POLYGON), true);
+  assert.equal(isPointInGisPolygon(229, -247, SOORSAGAR_LAKE_POLYGON), false);
+  assert.equal(isPointInGisPolygon(852, 64, PUBLIC_PARK_RESERVOIR_POLYGON), true);
+
+  // Road distance check cleanly identifies Soorsagar promenade
+  assert.equal(distToGisRoads(386, -250, BIKANER_GIS_ROADS) < 1, true);
+  assert.equal(BIKANER_GIS_LANDMARKS.length >= 12, true);
+
+  // Locality mapping for newly added real Bikaner places
+  assert.equal(getLocalityName(459, -439), 'Soorsagar Lake (Sur Sagar)');
+  assert.equal(getLocalityName(606.5, -134.7), 'District Collectorate Parisar');
+  assert.equal(getLocalityName(36.5, -902.7), 'Kuchilpura Mohalla');
+  assert.equal(getLocalityName(858, -577), 'Hanuman Hatha, Bikaner');
+  assert.equal(getLocalityName(858, -101), 'Rathkhana Colony');
+
+  // Verify all 6 Blender-exported city landmark GLBs exist with valid headers
+  for (const name of [
+    'fountain_circle.glb',
+    'collectorate_portico.glb',
+    'minerva_facade.glb',
+    'soorsagar_ghat_pavilion.glb',
+    'traffic_signal_gantry.glb',
+    'bikaner_haveli_detailed.glb',
+  ]) {
+    const p = resolve(process.cwd(), 'assets/models/bikaner', name);
+    assert.equal(existsSync(p), true, `Missing Bikaner city GLB: ${name}`);
+    assert.equal(readFileSync(p).subarray(0, 4).toString('ascii'), 'glTF', `Bad header: ${name}`);
+  }
 });
