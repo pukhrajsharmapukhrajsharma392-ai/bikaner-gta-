@@ -1038,6 +1038,9 @@ export async function buildBikanerWorld(
     scooterTpl,
     autoTpl,
     sedanTpl,
+    fortunerTpl,
+    tharTpl,
+    camperTpl,
   ] = await Promise.all([
     loadGlbSafe('assets/models/kote_gate.glb'),
     loadGlbSafe('assets/models/food_cart.glb'),
@@ -1046,6 +1049,9 @@ export async function buildBikanerWorld(
     loadGlbSafe('assets/models/scooter.glb'),
     loadGlbSafe('assets/models/auto_rickshaw.glb'),
     loadGlbSafe('assets/models/sedan.glb'),
+    loadGlbSafe('assets/models/vehicles/fortuner.glb'),
+    loadGlbSafe('assets/models/vehicles/thar_og.glb'),
+    loadGlbSafe('assets/models/vehicles/bolero_camper.glb'),
   ]);
 
   tuneHeroModelMaterials(foodCartTpl, env);
@@ -2090,6 +2096,9 @@ export async function buildBikanerWorld(
     scooter: scooterTpl,
     auto: autoTpl,
     sedan: sedanTpl,
+    fortuner: fortunerTpl,
+    thar: tharTpl,
+    camper: camperTpl,
   };
   for (const v of save.vehicles) {
     const vMesh = modelForType[v.type].clone(true);
@@ -2102,7 +2111,16 @@ export async function buildBikanerWorld(
       }
     });
     tuneHeroModelMaterials(vMesh, env);
-    const shadowSize = v.type === 'sedan' ? [2.2, 4.3] : v.type === 'auto' ? [1.7, 2.8] : [0.95, 1.85];
+    const shadowSize =
+      v.type === 'fortuner' || v.type === 'camper'
+        ? [2.35, 4.9]
+        : v.type === 'thar'
+        ? [2.15, 4.1]
+        : v.type === 'sedan'
+        ? [2.2, 4.3]
+        : v.type === 'auto'
+        ? [1.7, 2.8]
+        : [0.95, 1.85];
     vMesh.add(createContactShadow(shadowSize[0], shadowSize[1], 0.55));
     vMesh.position.set(v.x, 0, v.z);
     vMesh.rotation.y = v.rotY;

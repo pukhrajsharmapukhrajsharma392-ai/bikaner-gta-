@@ -327,7 +327,7 @@ export function createDefaultSaveState(): SaveState {
       thirst: 100,
       energy: 100,
       mood: 85,
-      shirtColor: '#dca95c',
+      shirtColor: '#525d5f',
       hasTurban: false,
       turbanColor: '#d93d1f',
     },
@@ -367,6 +367,9 @@ export function createDefaultSaveState(): SaveState {
     ],
     vehicles: [
       { id: 'veh_rental_scooter', name: 'Mohalla Scooter (Rental)', type: 'scooter', price: 0, owned: true, isRental: true, x: 5.6, z: 18.5, rotY: Math.PI, fuel: 100, maxSpeed: 21, accel: 16 },
+      { id: 'veh_thar', name: 'Mahindra Thar OG 4x4', type: 'thar', price: 55000, owned: false, x: 10.5, z: 28.5, rotY: -Math.PI * 0.5, fuel: 100, maxSpeed: 42, accel: 26 },
+      { id: 'veh_camper', name: 'Mahindra Bolero Camper 4WD', type: 'camper', price: 48000, owned: false, x: -10.5, z: 28.5, rotY: Math.PI * 0.5, fuel: 100, maxSpeed: 39, accel: 24 },
+      { id: 'veh_fortuner', name: 'Toyota Fortuner 4x4 Legender', type: 'fortuner', price: 85000, owned: false, x: 18.5, z: 28.5, rotY: 0, fuel: 100, maxSpeed: 48, accel: 29 },
       { id: 'veh_scooter', name: 'Chetak Scooter', type: 'scooter', price: 3500, owned: false, x: -34, z: 16, rotY: Math.PI * 0.5, fuel: 100, maxSpeed: 25, accel: 19 },
       { id: 'veh_auto', name: 'Bikaneri Auto Rickshaw', type: 'auto', price: 12000, owned: false, x: -34, z: 4, rotY: Math.PI * 0.5, fuel: 100, maxSpeed: 28, accel: 18 },
       { id: 'veh_sedan', name: 'Rajasthani Sedan Car', type: 'sedan', price: 35000, owned: false, x: 34, z: 24, rotY: -Math.PI * 0.5, fuel: 100, maxSpeed: 38, accel: 22 },
@@ -573,22 +576,27 @@ export function sanitizeSaveState(raw: unknown): SaveState | null {
             owned: Boolean(r.houses![i]?.owned),
           }))
         : def.houses,
-    vehicles:
-      Array.isArray(r.vehicles) && r.vehicles.length === def.vehicles.length
-        ? def.vehicles.map((dv, i) => ({
+    vehicles: Array.isArray(r.vehicles)
+      ? def.vehicles.map((dv) => {
+          const sv = r.vehicles!.find((item) => item && item.id === dv.id);
+          if (!sv) return dv;
+          const keepSavedPos = Boolean(sv.owned) || Boolean(dv.isRental);
+          return {
             ...dv,
-            ...r.vehicles![i],
+            ...sv,
             name: dv.name,
+            type: dv.type,
             price: dv.price,
-            owned: dv.isRental ? true : Boolean(r.vehicles![i]?.owned),
-            x: sanitizeFiniteClamp(r.vehicles![i]?.x, -1990, 1990, dv.x),
-            z: sanitizeFiniteClamp(r.vehicles![i]?.z, -1990, 1990, dv.z),
-            rotY: Number.isFinite(r.vehicles![i]?.rotY) ? r.vehicles![i].rotY : dv.rotY,
-            fuel: sanitizeFiniteClamp(r.vehicles![i]?.fuel, 0, 100, dv.fuel),
+            owned: dv.isRental ? true : Boolean(sv.owned),
+            x: keepSavedPos ? sanitizeFiniteClamp(sv.x, -1990, 1990, dv.x) : dv.x,
+            z: keepSavedPos ? sanitizeFiniteClamp(sv.z, -1990, 1990, dv.z) : dv.z,
+            rotY: keepSavedPos && Number.isFinite(sv.rotY) ? sv.rotY : dv.rotY,
+            fuel: sanitizeFiniteClamp(sv.fuel, 0, 100, dv.fuel),
             maxSpeed: dv.maxSpeed,
             accel: dv.accel,
-          }))
-        : def.vehicles,
+          };
+        })
+      : def.vehicles,
     navTarget: r.navTarget && hasDevanagari(r.navTarget.label) ? def.navTarget : (r.navTarget ?? def.navTarget),
     pendingOrders: Array.isArray(r.pendingOrders)
       ? r.pendingOrders.filter(

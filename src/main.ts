@@ -386,6 +386,7 @@ class BikaneriDhandhaGame {
       onSleep: () => this.handleSleep(),
       onCustomizePlayer: (sh, tb, tc) => this.handleCustomizePlayer(sh, tb, tc),
       onBuyVehicle: (id) => this.handleBuyVehicle(id),
+      onTestDriveVehicle: (id) => this.handleTestDriveVehicle(id),
       onRefuelVehicle: (id) => this.handleRefuelVehicle(id),
       onSetNavTarget: (lbl, x, z) => {
         this.save.navTarget = { label: lbl, x, z };
@@ -1415,13 +1416,14 @@ class BikaneriDhandhaGame {
     );
 
     this.playerPos.copy(v.root.position);
-    if (v.data.type !== 'sedan') {
+    if (v.data.type === 'scooter' || v.data.type === 'auto') {
       this.playerChar.root.visible = true;
       this.playerChar.root.position.set(v.root.position.x, 0.14, v.root.position.z);
       this.playerChar.root.rotation.y = v.data.rotY + Math.PI;
       updateCharacterAnimation(this.playerChar, 'sit', dt);
     } else {
       this.playerChar.root.visible = false;
+      this.playerChar.root.position.copy(v.root.position);
     }
     this.fpHands.root.visible = false;
 
@@ -1516,7 +1518,8 @@ class BikaneriDhandhaGame {
     this.camera.lookAt(look);
 
     if (this.activeVehicle) {
-      this.playerChar.root.visible = this.activeVehicle.data.type !== 'sedan';
+      const vt = this.activeVehicle.data.type;
+      this.playerChar.root.visible = vt === 'scooter' || vt === 'auto';
       this.fpHands.root.visible = false;
     } else {
       const isFP = this.camFirstBlend > 0.72;
@@ -2888,6 +2891,14 @@ class BikaneriDhandhaGame {
     this.bus.emit('vehicle_bought', { vehicleId });
     this.ui.showToast(`${inst.data.name} kharid liyo! Ab [E] daba ke chalaao.`);
     this.persistSave(false);
+  }
+
+  private handleTestDriveVehicle(vehicleId: string): void {
+    const inst = this.world.vehicleInstances.get(vehicleId);
+    if (!inst) return;
+    if (inst.data.fuel <= 0.1) inst.data.fuel = 15;
+    this.enterVehicle(inst);
+    this.ui.showToast(`${inst.data.name} Test Drive shuru! [E] se utaro ya bazaar mein kharido.`);
   }
 
   private handleRefuelVehicle(vehicleId: string): void {

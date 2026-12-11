@@ -220,9 +220,12 @@ export class CitySimulation {
       });
     }
 
-    const [autoGltf, sedanGltf] = await Promise.all([
+    const [autoGltf, sedanGltf, fortunerGltf, tharGltf, camperGltf] = await Promise.all([
       this.gltfLoader.loadAsync('assets/models/auto_rickshaw.glb'),
       this.gltfLoader.loadAsync('assets/models/sedan.glb'),
+      this.gltfLoader.loadAsync('assets/models/vehicles/fortuner.glb'),
+      this.gltfLoader.loadAsync('assets/models/vehicles/thar_og.glb'),
+      this.gltfLoader.loadAsync('assets/models/vehicles/bolero_camper.glb'),
     ]);
     const prepModel = (src: THREE.Group, isSedan: boolean, tintHex?: number) => {
       const c = src.clone(true);
@@ -248,7 +251,7 @@ export class CitySimulation {
       });
       const wrap = new THREE.Group();
       wrap.add(c);
-      wrap.add(createContactShadow(isSedan ? 2.2 : 1.7, isSedan ? 4.3 : 2.8, 0.52));
+      wrap.add(createContactShadow(isSedan ? 2.25 : 1.7, isSedan ? 4.6 : 2.8, 0.52));
       return wrap;
     };
 
@@ -269,18 +272,19 @@ export class CitySimulation {
       this.traffic.push({ mesh: g, axis, laneCoord: lane, posCoord: start, dir, speed, minRange, maxRange });
     };
 
-    // Main 2 km E-W & N-S Arteries
+    // Main 2 km E-W & N-S Arteries (authentic Bikaner SUVs + autos + sedans)
     addTraffic('ew', -2.2, -75, 1, autoGltf.scene, false);
-    addTraffic('ew', -6.0, 75, -1, sedanGltf.scene, true, 0xb8402e);
-    addTraffic('ew', -2.2, -740, 1, sedanGltf.scene, true, 0x9b6e35);
+    addTraffic('ew', -6.0, 58, -1, fortunerGltf.scene, true, 0xe8ecef, -1600, 1600, 9.2);
+    addTraffic('ew', -2.2, -520, 1, tharGltf.scene, true, 0xa88f68, -1600, 1600, 8.6);
     addTraffic('ew', -6.0, 680, -1, autoGltf.scene, false);
-    addTraffic('ns', 2.2, -70, 1, autoGltf.scene, false);
-    addTraffic('ns', -2.2, 70, -1, sedanGltf.scene, true, 0x385e7a);
-    addTraffic('ns', 2.2, -820, 1, sedanGltf.scene, true, 0x624536);
+    addTraffic('ns', 2.2, -70, 1, camperGltf.scene, true, 0xe8e4da, -1600, 1600, 8.2);
+    addTraffic('ns', -2.2, 85, -1, sedanGltf.scene, true, 0x385e7a);
+    addTraffic('ns', 2.2, -820, 1, fortunerGltf.scene, true, 0x1e2226, -1600, 1600, 9.5);
     addTraffic('ns', -2.2, 850, -1, autoGltf.scene, false);
     // Junagarh Heritage Boulevard traffic
     addTraffic('ew', -158.6, 120, 1, autoGltf.scene, false, undefined, -280, 880, 6.8);
-    addTraffic('ew', -163.4, 420, -1, sedanGltf.scene, true, 0xd19438, -280, 880, 8.2);
+    addTraffic('ew', -163.4, 340, -1, tharGltf.scene, true, 0x8f2822, -280, 880, 8.4);
+    addTraffic('ew', -158.6, 510, 1, camperGltf.scene, true, 0xe8e4da, -280, 880, 8.0);
   }
 
   public getNearbyPasserbyLine(playerPos: THREE.Vector3): (typeof NPC_PASSERBY_LINES)[number] | null {

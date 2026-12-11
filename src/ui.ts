@@ -73,6 +73,7 @@ export interface UiCallbacks {
   onSleep: () => void;
   onCustomizePlayer: (shirtColor: string, hasTurban: boolean, turbanColor: string) => void;
   onBuyVehicle: (vehicleId: string) => void;
+  onTestDriveVehicle?: (vehicleId: string) => void;
   onRefuelVehicle: (vehicleId: string) => void;
   onSetNavTarget: (label: string, x: number, z: number) => void;
   onFastTravel?: (label: string, x: number, z: number, yaw?: number) => boolean;
@@ -1556,6 +1557,7 @@ export class MarwariUI {
       row.style.gap = '8px';
       row.style.flexWrap = 'wrap';
       for (const opt of [
+        { label: 'Asli Tactical Jacket (Hero)', shirt: '#525d5f', turban: false, tCol: '#d93d1f' },
         { label: 'Kesariya Kurta', shirt: '#d98c3f', turban: false, tCol: '#d93d1f' },
         { label: 'Safed Kurta + Laal Safa', shirt: '#f2eadc', turban: true, tCol: '#d93d1f' },
         { label: 'Neelo Kurta + Kesariya Safa', shirt: '#3c6e91', turban: true, tCol: '#e89d23' },
@@ -1595,6 +1597,16 @@ export class MarwariUI {
           this.closeModal();
         };
         row.appendChild(bBuy);
+        if (this.cb.onTestDriveVehicle) {
+          const bTest = document.createElement('button');
+          bTest.className = 'btn-sm';
+          bTest.textContent = 'Test Drive (Chala ke Dekho)';
+          bTest.onclick = () => {
+            this.closeModal();
+            this.cb.onTestDriveVehicle?.(veh.id);
+          };
+          row.appendChild(bTest);
+        }
       }
       const bFuel = document.createElement('button');
       bFuel.className = 'btn-sm';

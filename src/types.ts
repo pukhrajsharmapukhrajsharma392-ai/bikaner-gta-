@@ -247,7 +247,7 @@ export interface HouseData {
   decorLevel: number;
 }
 
-export type VehicleType = 'scooter' | 'auto' | 'sedan';
+export type VehicleType = 'scooter' | 'auto' | 'sedan' | 'fortuner' | 'thar' | 'camper';
 
 export interface VehicleData {
   id: string;

@@ -50,7 +50,14 @@ export function stepVehicleDynamics(
 
   // Tire longitudinal traction (wet asphalt reduces braking/launch grip realistically)
   const gripFactor = isRain ? 0.74 : 1.0;
-  const aeroDrag = v.data.type === 'sedan' ? 0.014 : 0.022;
+  const aeroDrag =
+    v.data.type === 'fortuner'
+      ? 0.013
+      : v.data.type === 'sedan'
+      ? 0.014
+      : v.data.type === 'thar' || v.data.type === 'camper'
+      ? 0.019
+      : 0.022;
 
   if (throttle > 0) {
     v.speed = Math.min(v.data.maxSpeed, v.speed + v.data.accel * gripFactor * dt);
@@ -89,7 +96,12 @@ export function stepVehicleDynamics(
   const nx = v.root.position.x + (fwdX * v.speed + rightX * dyn.lateralVel) * dt;
   const nz = v.root.position.z + (fwdZ * v.speed + rightZ * dyn.lateralVel) * dt;
 
-  const res = resolveCollisions(nx, nz, v.data.type === 'scooter' ? 0.82 : 1.12, 0);
+  const res = resolveCollisions(
+    nx,
+    nz,
+    v.data.type === 'scooter' ? 0.82 : v.data.type === 'fortuner' || v.data.type === 'camper' ? 1.25 : 1.12,
+    0
+  );
   if (Math.hypot(res.x - nx, res.z - nz) > 0.04) {
     // Soft bumper rebound + shock compression
     v.speed *= -0.28;

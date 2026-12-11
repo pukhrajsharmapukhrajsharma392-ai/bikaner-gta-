@@ -124,7 +124,130 @@ export async function createCharacter(
   const shirtMeshes: THREE.Mesh[] = [];
   const turbanMeshes: THREE.Mesh[] = [];
 
-  // Hide legacy blocky GLB meshes while preserving exact rig pivots & bones!
+  const enableShadows = (m: THREE.Object3D) => {
+    m.castShadow = true;
+    m.receiveShadow = true;
+  };
+
+  // Use native photorealistic Blender hero GLB directly when HeroBodyMarker exists
+  const isHeroGlb = roleStyle === 'player' && Boolean(clone.getObjectByName('HeroBodyMarker'));
+  if (isHeroGlb) {
+    clone.traverse((obj: THREE.Object3D) => {
+      if ((obj as THREE.Mesh).isMesh) {
+        const m = obj as THREE.Mesh;
+        enableShadows(m);
+        const mat = m.material as THREE.MeshStandardMaterial | undefined;
+        if (mat && mat.name?.startsWith('JacketCloth')) {
+          mat.color.set(shirtHex);
+          mat.envMapIntensity = 0.65;
+          shirtMeshes.push(m);
+        } else if (mat && obj.name.startsWith('HeroHair')) {
+          mat.roughness = 0.48;
+          mat.envMapIntensity = 0.9;
+          mat.emissive.setHex(0x16110e);
+          mat.emissiveIntensity = 0.45;
+        } else if (mat && (obj.name.startsWith('HeroBeard') || obj.name.startsWith('HeroMustache'))) {
+          mat.roughness = 0.62;
+          mat.emissive.setHex(0x0b0907);
+          mat.emissiveIntensity = 0.25;
+        } else if (mat) {
+          mat.envMapIntensity = 0.6;
+        }
+      }
+    });
+
+    const torso = clone.getObjectByName('TorsoPivot') ?? new THREE.Group();
+    torso.userData.isHeroGlb = true;
+    const head = clone.getObjectByName('HeadPivot') ?? new THREE.Group();
+    const armL = clone.getObjectByName('ArmLPivot') ?? new THREE.Group();
+    const armR = clone.getObjectByName('ArmRPivot') ?? new THREE.Group();
+    const elbowL = (clone.getObjectByName('ElbowLPivot') as THREE.Group) ?? new THREE.Group();
+    const elbowR = (clone.getObjectByName('ElbowRPivot') as THREE.Group) ?? new THREE.Group();
+    const legL = clone.getObjectByName('LegLPivot') ?? new THREE.Group();
+    const legR = clone.getObjectByName('LegRPivot') ?? new THREE.Group();
+    const kneeL = (clone.getObjectByName('KneeLPivot') as THREE.Group) ?? new THREE.Group();
+    const kneeR = (clone.getObjectByName('KneeRPivot') as THREE.Group) ?? new THREE.Group();
+    const handL = clone.getObjectByName('HandL') ?? null;
+    const handR = clone.getObjectByName('HandR') ?? null;
+
+    const fallbackMesh = new THREE.Mesh(new THREE.BoxGeometry(0.01, 0.01, 0.01), new THREE.MeshStandardMaterial());
+    fallbackMesh.visible = false;
+    const eyelidL = (clone.getObjectByName('EyelidL') as THREE.Mesh) ?? fallbackMesh.clone();
+    const eyelidR = (clone.getObjectByName('EyelidR') as THREE.Mesh) ?? fallbackMesh.clone();
+    const browL = (clone.getObjectByName('BrowL') as THREE.Mesh) ?? fallbackMesh.clone();
+    const browR = (clone.getObjectByName('BrowR') as THREE.Mesh) ?? fallbackMesh.clone();
+    const mouth = (clone.getObjectByName('Mouth') as THREE.Mesh) ?? fallbackMesh.clone();
+
+    // Optional Rajasthani Pagri Turban (hidden for original hero look unless toggled in Wardrobe)
+    const turbanMat = new THREE.MeshStandardMaterial({ color: turbanHex, roughness: 0.74 });
+    const goldMat = new THREE.MeshStandardMaterial({ color: 0xe3af48, metalness: 0.8, roughness: 0.28 });
+    const turbanGroup = new THREE.Group();
+    turbanGroup.position.set(0, 0.275, 0.008);
+    const tBase = new THREE.Mesh(new THREE.TorusGeometry(0.112, 0.04, 10, 18), turbanMat);
+    tBase.rotation.x = Math.PI * 0.48;
+    const tWrap = new THREE.Mesh(new THREE.TorusGeometry(0.095, 0.035, 10, 16), turbanMat);
+    tWrap.rotation.x = Math.PI * 0.42;
+    tWrap.rotation.z = 0.22;
+    tWrap.position.y = 0.035;
+    const tCrown = new THREE.Mesh(new THREE.SphereGeometry(0.095, 12, 8), turbanMat);
+    tCrown.scale.set(1.05, 0.56, 1.05);
+    tCrown.position.y = 0.045;
+    turbanGroup.add(tBase, tWrap, tCrown);
+    turbanGroup.traverse((o: THREE.Object3D) => {
+      if ((o as THREE.Mesh).isMesh) {
+        enableShadows(o);
+        turbanMeshes.push(o as THREE.Mesh);
+        o.visible = showTurban;
+      }
+    });
+    head.add(turbanGroup);
+
+    const handLSocket = new THREE.Group();
+    handLSocket.position.set(0, -0.27, -0.02);
+    elbowL.add(handLSocket);
+
+    const handRSocket = new THREE.Group();
+    handRSocket.position.set(0, -0.27, -0.02);
+    elbowR.add(handRSocket);
+
+    const carryTraySocket = new THREE.Group();
+    carryTraySocket.position.set(0, 0.18, -0.44);
+    torso.add(carryTraySocket);
+
+    // Unused placeholder reference suppression
+    void goldMat;
+
+    return {
+      root: wrapper,
+      torso,
+      head,
+      armL,
+      armR,
+      elbowL,
+      elbowR,
+      legL,
+      legR,
+      kneeL,
+      kneeR,
+      handL,
+      handR,
+      handLSocket,
+      handRSocket,
+      carryTraySocket,
+      turbanMeshes,
+      shirtMeshes,
+      eyelidL,
+      eyelidR,
+      browL,
+      browR,
+      mouth,
+      phase: Math.random() * Math.PI * 2,
+      blinkTimer: 1.5 + Math.random() * 3.5,
+      lastStepHalf: 0,
+    };
+  }
+
+  // Hide legacy blocky GLB meshes while preserving exact rig pivots & bones for NPC roles!
   let baseSkinHex = roleStyle === 'cust_old' ? 0xb57c59 : roleStyle === 'cust_f' ? 0xcf936a : 0xc68860;
   let basePantHex = 0x333845;
   clone.traverse((obj: THREE.Object3D) => {
@@ -167,11 +290,6 @@ export async function createCharacter(
   const hairMat = new THREE.MeshStandardMaterial({ color: hairColor, roughness: 0.78 });
   const turbanMat = new THREE.MeshStandardMaterial({ color: turbanHex, roughness: 0.74 });
   const goldMat = new THREE.MeshStandardMaterial({ color: 0xe3af48, metalness: 0.8, roughness: 0.28 });
-
-  const enableShadows = (m: THREE.Object3D) => {
-    m.castShadow = true;
-    m.receiveShadow = true;
-  };
 
   // --- 1. Sculpted Torso & Rajasthani Kurta / Clothing ---
   const chest = new THREE.Mesh(new THREE.CylinderGeometry(0.185, 0.155, 0.46, 14), shirtMat);
@@ -712,33 +830,48 @@ export function createFirstPersonHands(shirtHex: string): FirstPersonHands {
   const root = new THREE.Group();
   root.position.set(0, -0.26, -0.42);
 
-  const skinMat = new THREE.MeshStandardMaterial({ color: 0xc98c63, roughness: 0.65 });
-  const sleeveMat = new THREE.MeshStandardMaterial({ color: shirtHex, roughness: 0.82 });
+  const skinMat = new THREE.MeshStandardMaterial({ color: 0xc58b64, roughness: 0.58 });
+  const sleeveMat = new THREE.MeshStandardMaterial({ color: shirtHex, roughness: 0.68 });
+  const cuffTabMat = new THREE.MeshStandardMaterial({ color: 0x242829, roughness: 0.5 });
 
   const makeArm = (side: -1 | 1) => {
     const arm = new THREE.Group();
     arm.position.set(side * 0.24, -0.05, 0.05);
-    const sleeve = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.065, 0.26, 12), sleeveMat);
-    sleeve.rotation.x = Math.PI * 0.44;
-    sleeve.position.set(0, -0.04, 0.04);
+    const sleeve = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.064, 0.34, 14), sleeveMat);
+    sleeve.rotation.x = Math.PI * 0.45;
+    sleeve.position.set(-side * 0.01, -0.025, -0.03);
 
-    const forearm = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.048, 0.22, 12), skinMat);
+    const cuffStrap = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.022, 0.044), cuffTabMat);
+    cuffStrap.position.set(side * 0.035, -0.008, -0.17);
+
+    const forearm = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.038, 0.075, 12), skinMat);
     forearm.rotation.x = Math.PI * 0.46;
-    forearm.position.set(-side * 0.03, -0.01, -0.14);
+    forearm.position.set(-side * 0.032, -0.005, -0.205);
 
-    const hand = new THREE.Mesh(new THREE.SphereGeometry(0.05, 12, 10), skinMat);
-    hand.scale.set(0.95, 0.75, 1.25);
-    hand.position.set(-side * 0.05, 0.01, -0.26);
+    const palm = new THREE.Mesh(new THREE.CapsuleGeometry(0.024, 0.038, 6, 10), skinMat);
+    palm.rotation.x = Math.PI * 0.5;
+    palm.scale.set(1.28, 1.0, 0.58);
+    palm.position.set(-side * 0.044, 0.004, -0.255);
 
-    arm.add(sleeve, forearm, hand);
-    if (side === 1) {
-      const kada = new THREE.Mesh(
-        new THREE.TorusGeometry(0.048, 0.007, 6, 12),
-        new THREE.MeshStandardMaterial({ color: 0xe3ac42, metalness: 0.85, roughness: 0.25 })
-      );
-      kada.position.set(-0.04, 0, -0.21);
-      arm.add(kada);
+    arm.add(sleeve, cuffStrap, forearm, palm);
+    // Natural staggered 5 fingers curving softly in 1st-person
+    const fingerSpecs = [
+      { ox: -0.022, len: 0.038, z: -0.304 },
+      { ox: -0.007, len: 0.044, z: -0.309 },
+      { ox: 0.008, len: 0.040, z: -0.306 },
+      { ox: 0.022, len: 0.031, z: -0.298 },
+    ];
+    for (const fs of fingerSpecs) {
+      const fx = -side * 0.044 + fs.ox * side;
+      const fin = new THREE.Mesh(new THREE.CapsuleGeometry(0.0056, fs.len, 4, 8), skinMat);
+      fin.rotation.x = Math.PI * 0.64;
+      fin.position.set(fx, -0.004, fs.z);
+      arm.add(fin);
     }
+    const thumb = new THREE.Mesh(new THREE.CapsuleGeometry(0.0075, 0.032, 4, 8), skinMat);
+    thumb.rotation.set(Math.PI * 0.45, 0, -side * 0.55);
+    thumb.position.set(-side * 0.075, 0.006, -0.27);
+    arm.add(thumb);
     return { arm, sleeve };
   };
 
@@ -909,6 +1042,7 @@ export function updateCharacterAnimation(
 
   const lerp = (a: number, b: number, t: number) => a + (b - a) * Math.min(1, t);
   const k = Math.min(1, dt * 14);
+  const armSign = char.torso?.userData?.isHeroGlb ? -1 : 1;
 
   let targetLegL = 0;
   let targetLegR = 0;
@@ -916,10 +1050,10 @@ export function updateCharacterAnimation(
   let targetKneeR = 0;
   let targetArmL = 0;
   let targetArmR = 0;
-  let targetElbowL = 0.14;
-  let targetElbowR = 0.14;
-  let targetArmLZ = 0.04;
-  let targetArmRZ = -0.04;
+  let targetElbowL = 0.16;
+  let targetElbowR = 0.16;
+  let targetArmLZ = 0.11 * armSign;
+  let targetArmRZ = -0.11 * armSign;
   let targetTorsoX = 0;
   let targetTorsoZ = THREE.MathUtils.clamp(turnLean, -0.14, 0.14);
   let targetTorsoY = 0.86;
@@ -933,8 +1067,8 @@ export function updateCharacterAnimation(
       targetArmR = 0.62 + breath * 0.4;
       targetElbowL = 0.82;
       targetElbowR = 0.82;
-      targetArmLZ = 0.12;
-      targetArmRZ = -0.12;
+      targetArmLZ = 0.12 * armSign;
+      targetArmRZ = -0.12 * armSign;
       targetTorsoX = -0.05 - carryWeightFactor * 0.08;
     } else {
       targetArmL = breath;
@@ -958,8 +1092,8 @@ export function updateCharacterAnimation(
       targetArmR = 0.64;
       targetElbowL = 0.84;
       targetElbowR = 0.84;
-      targetArmLZ = 0.12;
-      targetArmRZ = -0.12;
+      targetArmLZ = 0.12 * armSign;
+      targetArmRZ = -0.12 * armSign;
       targetTorsoX = -0.07 - carryWeightFactor * 0.09;
     } else {
       targetArmL = -s * amp * 0.78;
@@ -1040,7 +1174,7 @@ export function updateCharacterAnimation(
     targetArmL = 0.15;
     targetArmR = 0.85;
     targetElbowR = 1.35;
-    targetArmRZ = 0.18;
+    targetArmRZ = 0.18 * armSign;
     targetHeadX = -0.22;
   } else if (state === 'react_happy') {
     targetArmL = 0.95 + Math.sin(char.phase * 2.0) * 0.18;

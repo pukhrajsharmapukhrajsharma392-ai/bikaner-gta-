@@ -262,17 +262,35 @@ test('Bikaner GIS projection, Soorsagar OSM polygon, locality names, and city GL
   assert.equal(getLocalityName(858, -577), 'Hanuman Hatha, Bikaner');
   assert.equal(getLocalityName(858, -101), 'Rathkhana Colony');
 
-  // Verify all 6 Blender-exported city landmark GLBs exist with valid headers
-  for (const name of [
-    'fountain_circle.glb',
-    'collectorate_portico.glb',
-    'minerva_facade.glb',
-    'soorsagar_ghat_pavilion.glb',
-    'traffic_signal_gantry.glb',
-    'bikaner_haveli_detailed.glb',
+  // Verify all 6 Blender-exported city landmark GLBs + 3 Indian SUV/pickup GLBs + hero player.glb exist with valid headers
+  for (const rel of [
+    'assets/models/player.glb',
+    'assets/models/bikaner/fountain_circle.glb',
+    'assets/models/bikaner/collectorate_portico.glb',
+    'assets/models/bikaner/minerva_facade.glb',
+    'assets/models/bikaner/soorsagar_ghat_pavilion.glb',
+    'assets/models/bikaner/traffic_signal_gantry.glb',
+    'assets/models/bikaner/bikaner_haveli_detailed.glb',
+    'assets/models/vehicles/fortuner.glb',
+    'assets/models/vehicles/thar_og.glb',
+    'assets/models/vehicles/bolero_camper.glb',
   ]) {
-    const p = resolve(process.cwd(), 'assets/models/bikaner', name);
-    assert.equal(existsSync(p), true, `Missing Bikaner city GLB: ${name}`);
-    assert.equal(readFileSync(p).subarray(0, 4).toString('ascii'), 'glTF', `Bad header: ${name}`);
+    const p = resolve(process.cwd(), rel);
+    assert.equal(existsSync(p), true, `Missing GLB: ${rel}`);
+    const raw = readFileSync(p);
+    assert.equal(raw.subarray(0, 4).toString('ascii'), 'glTF', `Bad header: ${rel}`);
+    if (rel === 'assets/models/player.glb') {
+      const jsonLen = raw.readUInt32LE(12);
+      const gltfJson = JSON.parse(raw.subarray(20, 20 + jsonLen).toString('utf8')) as {
+        materials?: Array<{ normalTexture?: unknown }>;
+        images?: Array<unknown>;
+      };
+      assert.equal((gltfJson.images ?? []).length >= 5, true, 'Expected packed PNG textures in hero player.glb');
+      assert.equal(
+        (gltfJson.materials ?? []).some((m) => Boolean(m.normalTexture)),
+        false,
+        'player.glb must not emit broken normalTexture'
+      );
+    }
   }
 });
