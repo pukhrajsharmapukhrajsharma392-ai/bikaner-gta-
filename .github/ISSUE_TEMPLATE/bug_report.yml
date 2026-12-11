@@ -1,0 +1,43 @@
+name: Bug Report
+description: Report a rendering, physics, quest, UI, audio, or deployment issue
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: Thanks for helping improve Bikaneri Dhandha Simulator! Please fill out the details below.
+  - type: input
+    id: environment
+    attributes:
+      label: Live URL or Local Commit
+      description: Where did this occur?
+      placeholder: https://bikaneri-dhandha-simulator.vercel.app or local main
+    validations:
+      required: true
+  - type: dropdown
+    id: browser
+    attributes:
+      label: Browser & Device
+      options:
+        - Desktop Chrome / Edge
+        - Desktop Firefox / Safari
+        - Mobile Chrome / Safari
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the bug clearly, including any error messages or visual overlap.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Start a new game
+        2. Mount Mohalla Scooter at Kote Gate
+        3. Drive to ...
+    validations:
+      required: true

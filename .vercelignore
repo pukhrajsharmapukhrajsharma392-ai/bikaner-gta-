@@ -1,3 +1,5 @@
-src/
-pillowfort/
+.git/
+.github/
+docs/
 *.log
+node_modules/

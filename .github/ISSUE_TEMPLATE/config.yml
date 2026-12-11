@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Play Live Build
+    url: https://bikaneri-dhandha-simulator.vercel.app/
+    about: Test directly on the deployed production build before filing a report.

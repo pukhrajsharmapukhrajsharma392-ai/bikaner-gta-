@@ -1,0 +1,16 @@
+{
+  "name": "bikaneri-dhandha-simulator",
+  "version": "2.0.0",
+  "private": true,
+  "description": "3D open-world Bikaner business & life simulator built with TypeScript, Three.js, and Rapier3D physics.",
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "build": "node scripts/build.mjs",
+    "check": "node scripts/check.mjs",
+    "ci": "npm run build && npm run check"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "typescript": "^5.8.3"
+  }
+}
