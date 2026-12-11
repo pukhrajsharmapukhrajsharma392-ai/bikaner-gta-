@@ -26,6 +26,7 @@ import {
   renderTutorialMenu,
   renderVehicleMenu,
 } from './systems/menus';
+import { REFUEL_COST } from './systems/economy';
 import { formatOrderSummary, ShopCustomerAgent } from './traffic_customers';
 import {
   CarriedItem,
@@ -128,6 +129,7 @@ export class MarwariUI {
   private latestSave: SaveState | null = null;
   private latestCarried: CarriedItem | null = null;
   private latestFps = 60;
+  private minimapTimer = 0.1;
 
   constructor(private audio: AudioEngine, private cb: UiCallbacks) {
     document.getElementById('modal-close')!.addEventListener('click', () => {
@@ -280,7 +282,7 @@ export class MarwariUI {
       this.elFps.style.display = 'none';
     }
 
-    this.elCamBtn.textContent = save.cameraMode === 'first' ? '1st Cam [V]' : '3rd Cam [V]';
+    this.elCamBtn.textContent = save.cameraMode === 'first' ? '1st Cam' : '3rd Cam';
     this.elCrosshair.style.display = save.cameraMode === 'first' && !inVehicle && !this.isModalOpen ? 'block' : 'none';
 
     const setBar = (key: string, val: number) => {
@@ -441,7 +443,11 @@ export class MarwariUI {
       this.elKitchenTimers.classList.remove('visible');
     }
 
-    this.drawMinimap(save);
+    this.minimapTimer += dt;
+    if (this.minimapTimer >= 0.066) {
+      this.minimapTimer = 0;
+      this.drawMinimap(save);
+    }
   }
 
   private drawMinimap(save: SaveState): void {
@@ -1567,7 +1573,8 @@ export class MarwariUI {
       }
       const bFuel = document.createElement('button');
       bFuel.className = 'btn-sm';
-      bFuel.textContent = 'Petrol Bharao (₹100)';
+      bFuel.disabled = veh.fuel >= 99;
+      bFuel.textContent = veh.fuel >= 99 ? 'Tanki Full Hai' : `Petrol Bharao (₹${REFUEL_COST})`;
       bFuel.onclick = () => {
         this.cb.onRefuelVehicle(veh.id);
         this.openVehicleModal(save, veh);
@@ -1642,6 +1649,7 @@ export class MarwariUI {
       canvas.height = 410;
       canvas.style.width = '100%';
       canvas.style.height = 'auto';
+      canvas.style.touchAction = 'none';
       canvas.style.borderRadius = '8px';
       canvas.style.border = '1.5px solid #c98a4b';
       canvas.style.cursor = 'crosshair';
@@ -1766,7 +1774,15 @@ export class MarwariUI {
       let moved = false;
       let lx = 0;
       let ly = 0;
-      canvas.onpointerdown = (e) => { dragging = true; moved = false; lx = e.clientX; ly = e.clientY; };
+      canvas.onpointerdown = (e) => {
+        dragging = true;
+        moved = false;
+        lx = e.clientX;
+        ly = e.clientY;
+        try {
+          canvas.setPointerCapture(e.pointerId);
+        } catch {}
+      };
       canvas.onpointermove = (e) => {
         if (!dragging) return;
         const dx = e.clientX - lx;
@@ -1778,7 +1794,11 @@ export class MarwariUI {
         ly = e.clientY;
         renderMap();
       };
+      canvas.onpointercancel = () => {
+        dragging = false;
+      };
       canvas.onpointerup = (e) => {
+        if (!dragging) return;
         dragging = false;
         if (!moved) {
           const rect = canvas.getBoundingClientRect();

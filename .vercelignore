@@ -1,5 +1,7 @@
 .git/
 .github/
 docs/
+tests/
+.test-tmp/
 *.log
 node_modules/

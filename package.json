@@ -7,7 +7,8 @@
     "dev": "node scripts/dev.mjs",
     "build": "node scripts/build.mjs",
     "check": "node scripts/check.mjs",
-    "ci": "npm run build && npm run check"
+    "test": "node scripts/test.mjs",
+    "ci": "npm run build && npm run check && npm test"
   },
   "devDependencies": {
     "esbuild": "^0.28.2",

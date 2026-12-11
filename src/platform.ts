@@ -1,10 +1,21 @@
 import { DailyLedger, IngredientInventory, SaveState, ShopData } from './types';
 import { SNACK_BASE_PRICES } from './marwari';
+import {
+  sanitizeFiniteClamp,
+  sanitizeFiniteNonNegInt,
+  sanitizeSnackPrice,
+} from './systems/economy';
 import { createDefaultGraphicsSettings } from './systems/graphics_settings';
 import { createDefaultQuestSaveState } from './systems/quests';
+import type { NativeTouchController } from './touch_controls';
 
 const SAVE_KEY = 'bikaneri_dhandha_save_v1';
 const memoryFallback = new Map<string, string>();
+let nativeTouchCtrl: NativeTouchController | null = null;
+
+export function attachNativeTouchController(ctrl: NativeTouchController | null): void {
+  nativeTouchCtrl = ctrl;
+}
 
 export function createEmptyLedger(): DailyLedger {
   return {
@@ -366,15 +377,7 @@ export function createDefaultSaveState(): SaveState {
 }
 
 export async function saveGameState(state: SaveState): Promise<void> {
-  const payload = structuredClone(state);
-  try {
-    if (window.pillowfort?.storage) {
-      await window.pillowfort.storage.set(SAVE_KEY, payload);
-      return;
-    }
-  } catch {
-    // Fallback below
-  }
+  const payload = sanitizeSaveState(state) ?? structuredClone(state);
   const serialized = JSON.stringify(payload);
   memoryFallback.set(SAVE_KEY, serialized);
   try {
@@ -382,6 +385,217 @@ export async function saveGameState(state: SaveState): Promise<void> {
   } catch {
     // Sandboxed iframe ignores direct localStorage safely
   }
+  try {
+    if (window.pillowfort?.storage) {
+      await window.pillowfort.storage.set(SAVE_KEY, payload);
+    }
+  } catch {
+    // Safe fallback already saved to localStorage/memory
+  }
+}
+
+export function sanitizeSaveState(raw: unknown): SaveState | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const def = createDefaultSaveState();
+  const r = raw as Partial<SaveState>;
+  const pos = r.playerPos && typeof r.playerPos === 'object' ? r.playerPos : def.playerPos;
+
+  // Merge shops defensively & migrate any older Devanagari labels cleanly to Hinglish
+  const hasDevanagari = (v?: string) => Boolean(v && /[\u0900-\u097F]/.test(v));
+  const mergedShops = def.shops.map((defShop, idx) => {
+    const savedShop = Array.isArray(r.shops) ? r.shops[idx] : undefined;
+    if (!savedShop || typeof savedShop !== 'object') return defShop;
+    const savedStaff =
+      Array.isArray(savedShop.staff) && savedShop.staff.length > 0
+        ? savedShop.staff.map((st, sIdx) => ({
+            ...(defShop.staff[sIdx] || st),
+            ...st,
+            name: defShop.staff[sIdx]?.name ?? st.name,
+            dailyWage: sanitizeFiniteNonNegInt(st.dailyWage, defShop.staff[sIdx]?.dailyWage ?? 250, 50000),
+            efficiency: sanitizeFiniteClamp(st.efficiency, 0.5, 3, defShop.staff[sIdx]?.efficiency ?? 1.2),
+            hired: Boolean(st.hired),
+          }))
+        : defShop.staff;
+
+    const cleanIngredients = { ...defShop.ingredients };
+    for (const k of Object.keys(defShop.ingredients) as Array<keyof IngredientInventory>) {
+      cleanIngredients[k] = sanitizeFiniteNonNegInt(savedShop.ingredients?.[k], defShop.ingredients[k], 9999);
+    }
+    const cleanPrices = { ...defShop.prices };
+    for (const k of Object.keys(defShop.prices) as Array<keyof typeof defShop.prices>) {
+      cleanPrices[k] = sanitizeSnackPrice(savedShop.prices?.[k], defShop.prices[k]);
+    }
+    const cleanStock = { ...defShop.stock };
+    for (const k of Object.keys(defShop.stock) as Array<keyof typeof defShop.stock>) {
+      cleanStock[k] = sanitizeFiniteNonNegInt(savedShop.stock?.[k], defShop.stock[k], 9999);
+    }
+
+    const rawLedger = (savedShop.dailyLedger || {}) as Partial<DailyLedger>;
+    const cleanLedger: DailyLedger = {
+      completedOrders: sanitizeFiniteNonNegInt(rawLedger.completedOrders, 0, 10000),
+      incorrectOrders: sanitizeFiniteNonNegInt(rawLedger.incorrectOrders, 0, 10000),
+      missedOrders: sanitizeFiniteNonNegInt(rawLedger.missedOrders, 0, 10000),
+      satisfactionSum: sanitizeFiniteNonNegInt(rawLedger.satisfactionSum, 0, 1_000_000),
+      satisfactionCount: sanitizeFiniteNonNegInt(rawLedger.satisfactionCount, 0, 10000),
+      revenue: sanitizeFiniteNonNegInt(rawLedger.revenue),
+      ingredientCost: sanitizeFiniteNonNegInt(rawLedger.ingredientCost),
+      wastedCost: sanitizeFiniteNonNegInt(rawLedger.wastedCost),
+      electricityCost: sanitizeFiniteNonNegInt(rawLedger.electricityCost),
+      maintenanceCost: sanitizeFiniteNonNegInt(rawLedger.maintenanceCost),
+      rentCost: sanitizeFiniteNonNegInt(rawLedger.rentCost),
+      staffCost: sanitizeFiniteNonNegInt(rawLedger.staffCost),
+      refunds: sanitizeFiniteNonNegInt(rawLedger.refunds),
+      salaryEarned: sanitizeFiniteNonNegInt(rawLedger.salaryEarned),
+    };
+
+    return {
+      ...defShop,
+      ...savedShop,
+      name: defShop.name,
+      businessType: defShop.businessType,
+      locality: defShop.locality,
+      upgradePotential: defShop.upgradePotential,
+      price: defShop.price,
+      x: defShop.x,
+      z: defShop.z,
+      rotY: defShop.rotY,
+      owned: defShop.isJobStall ? false : Boolean(savedShop.owned),
+      discovered: Boolean(savedShop.discovered ?? defShop.discovered),
+      dailyRevenue: sanitizeFiniteNonNegInt(savedShop.dailyRevenue),
+      dailyExpenses: sanitizeFiniteNonNegInt(savedShop.dailyExpenses),
+      totalRevenue: sanitizeFiniteNonNegInt(savedShop.totalRevenue),
+      reputation: sanitizeFiniteClamp(savedShop.reputation, 0, 100, defShop.reputation),
+      equipmentHealth: sanitizeFiniteClamp(savedShop.equipmentHealth, 0, 100, defShop.equipmentHealth),
+      ingredients: cleanIngredients,
+      trayItems: Array.isArray(savedShop.trayItems) ? savedShop.trayItems : [],
+      dailyLedger: cleanLedger,
+      upgrades: {
+        interiorLevel: Math.round(sanitizeFiniteClamp(savedShop.upgrades?.interiorLevel, 1, 3, 1)) as 1 | 2 | 3,
+        equipmentLevel: Math.round(sanitizeFiniteClamp(savedShop.upgrades?.equipmentLevel, 1, 3, 1)) as 1 | 2 | 3,
+        marketingLevel: Math.round(sanitizeFiniteClamp(savedShop.upgrades?.marketingLevel, 1, 3, 1)) as 1 | 2 | 3,
+        cleanliness: sanitizeFiniteClamp(savedShop.upgrades?.cleanliness, 0, 100, defShop.upgrades.cleanliness),
+      },
+      prices: cleanPrices,
+      stock: cleanStock,
+      staff: savedStaff,
+    };
+  });
+
+  const rawStats = (r.stats || {}) as Partial<SaveState['stats']>;
+  const mergedStats = {
+    ...def.stats,
+    ...rawStats,
+    money: sanitizeFiniteNonNegInt(rawStats.money, def.stats.money),
+    bankMoney: sanitizeFiniteNonNegInt(rawStats.bankMoney, def.stats.bankMoney),
+    level: sanitizeFiniteNonNegInt(rawStats.level, def.stats.level, 999) || 1,
+    xp: sanitizeFiniteNonNegInt(rawStats.xp, def.stats.xp),
+    reputation: Math.round(sanitizeFiniteClamp(rawStats.reputation, 0, 100, def.stats.reputation)),
+    health: sanitizeFiniteClamp(rawStats.health, 0, 100, def.stats.health),
+    stamina: sanitizeFiniteClamp(rawStats.stamina, 0, 100, def.stats.stamina),
+    hunger: sanitizeFiniteClamp(rawStats.hunger, 0, 100, def.stats.hunger),
+    thirst: sanitizeFiniteClamp(rawStats.thirst, 0, 100, def.stats.thirst),
+    energy: sanitizeFiniteClamp(rawStats.energy, 0, 100, def.stats.energy),
+    strength: sanitizeFiniteClamp(rawStats.strength, 0, 100, def.stats.strength),
+    mood: sanitizeFiniteClamp(rawStats.mood, 0, 100, def.stats.mood),
+  };
+  if (hasDevanagari(mergedStats.name)) mergedStats.name = def.stats.name;
+  if (hasDevanagari(mergedStats.profession)) {
+    const ownCnt = mergedShops.filter((s) => s.owned).length;
+    mergedStats.profession = ownCnt > 1 ? 'Bikaneri Vyapar Seth' : ownCnt === 1 ? 'Dukaan Malik' : r.job?.employed ? 'Thela Sahayak (Bhanwarji)' : def.stats.profession;
+  }
+
+  return {
+    ...def,
+    ...r,
+    schemaVersion: 2,
+    day: Math.max(1, sanitizeFiniteNonNegInt(r.day, def.day, 100000)),
+    timeOfDayMinutes: sanitizeFiniteClamp(r.timeOfDayMinutes, 0, 1439.9, def.timeOfDayMinutes),
+    chapterIndex: Math.round(sanitizeFiniteClamp(r.chapterIndex, 0, 9, def.chapterIndex)),
+    cameraMode: r.cameraMode === 'first' ? 'first' : 'third',
+    playerPos: {
+      x: sanitizeFiniteClamp(pos.x, -1995, 1995, def.playerPos.x),
+      y: sanitizeFiniteClamp(pos.y, -5, 50, def.playerPos.y),
+      z: sanitizeFiniteClamp(pos.z, -1995, 1995, def.playerPos.z),
+      rotY: Number.isFinite(pos.rotY) ? (pos.rotY as number) : def.playerPos.rotY,
+    },
+    stats: mergedStats,
+    job: { ...def.job, ...(r.job || {}) },
+    audioSettings: {
+      muted: Boolean(r.audioSettings?.muted ?? def.audioSettings.muted),
+      voiceVolume: sanitizeFiniteClamp(r.audioSettings?.voiceVolume, 0, 1, def.audioSettings.voiceVolume),
+      sfxVolume: sanitizeFiniteClamp(r.audioSettings?.sfxVolume, 0, 1, def.audioSettings.sfxVolume),
+      bgmVolume: sanitizeFiniteClamp(r.audioSettings?.bgmVolume, 0, 1, def.audioSettings.bgmVolume),
+    },
+    graphicsSettings: { ...def.graphicsSettings, ...(r.graphicsSettings || {}) },
+    questState:
+      r.questState && Array.isArray(r.questState.quests) && r.questState.quests.length > 0
+        ? {
+            ...def.questState,
+            ...r.questState,
+            quests: def.questState.quests.map((dq) => {
+              const savedQ = r.questState?.quests?.find((sq) => sq.id === dq.id);
+              if (!savedQ) return dq;
+              return {
+                ...dq,
+                ...savedQ,
+                title: dq.title,
+                description: dq.description,
+                rewardText: dq.rewardText,
+                steps: dq.steps.map((ds) => {
+                  const savedS = savedQ.steps?.find((ss) => ss.id === ds.id);
+                  return savedS ? { ...ds, ...savedS, text: ds.text, hint: ds.hint } : ds;
+                }),
+              };
+            }),
+          }
+        : def.questState,
+    dailyHistory: Array.isArray(r.dailyHistory) ? r.dailyHistory.slice(0, 14) : [],
+    shops: mergedShops,
+    competitors:
+      Array.isArray(r.competitors) && r.competitors.length === def.competitors.length
+        ? def.competitors.map((dc, i) => ({
+            ...dc,
+            ...r.competitors![i],
+            name: dc.name,
+            locality: dc.locality,
+            reputation: sanitizeFiniteClamp(r.competitors![i]?.reputation, 0, 100, dc.reputation),
+            dailyRevenue: sanitizeFiniteNonNegInt(r.competitors![i]?.dailyRevenue, dc.dailyRevenue),
+          }))
+        : def.competitors,
+    houses:
+      Array.isArray(r.houses) && r.houses.length === def.houses.length
+        ? def.houses.map((dh, i) => ({
+            ...dh,
+            ...r.houses![i],
+            name: dh.name,
+            locality: dh.locality,
+            price: dh.price,
+            owned: Boolean(r.houses![i]?.owned),
+          }))
+        : def.houses,
+    vehicles:
+      Array.isArray(r.vehicles) && r.vehicles.length === def.vehicles.length
+        ? def.vehicles.map((dv, i) => ({
+            ...dv,
+            ...r.vehicles![i],
+            name: dv.name,
+            price: dv.price,
+            owned: dv.isRental ? true : Boolean(r.vehicles![i]?.owned),
+            x: sanitizeFiniteClamp(r.vehicles![i]?.x, -1990, 1990, dv.x),
+            z: sanitizeFiniteClamp(r.vehicles![i]?.z, -1990, 1990, dv.z),
+            rotY: Number.isFinite(r.vehicles![i]?.rotY) ? r.vehicles![i].rotY : dv.rotY,
+            fuel: sanitizeFiniteClamp(r.vehicles![i]?.fuel, 0, 100, dv.fuel),
+            maxSpeed: dv.maxSpeed,
+            accel: dv.accel,
+          }))
+        : def.vehicles,
+    navTarget: r.navTarget && hasDevanagari(r.navTarget.label) ? def.navTarget : (r.navTarget ?? def.navTarget),
+    pendingOrders: Array.isArray(r.pendingOrders)
+      ? r.pendingOrders.filter(
+          (o) => o && typeof o.shopId === 'string' && Number.isFinite(o.qty) && o.qty > 0 && o.qty <= 100 && Number.isFinite(o.cost) && o.cost >= 0
+        )
+      : [],
+  };
 }
 
 export async function loadGameState(): Promise<SaveState | null> {
@@ -407,113 +621,7 @@ export async function loadGameState(): Promise<SaveState | null> {
     }
   }
 
-  if (!raw || typeof raw !== 'object') return null;
-  const def = createDefaultSaveState();
-  const r = raw as Partial<SaveState>;
-  const pos = r.playerPos && typeof r.playerPos === 'object' ? r.playerPos : def.playerPos;
-
-  // Merge shops defensively & migrate any older Devanagari labels cleanly to Hinglish
-  const hasDevanagari = (v?: string) => Boolean(v && /[\u0900-\u097F]/.test(v));
-  const mergedShops = def.shops.map((defShop, idx) => {
-    const savedShop = Array.isArray(r.shops) ? r.shops[idx] : undefined;
-    if (!savedShop) return defShop;
-    const savedStaff =
-      Array.isArray(savedShop.staff) && savedShop.staff.length > 0
-        ? savedShop.staff.map((st, sIdx) => ({
-            ...(defShop.staff[sIdx] || st),
-            ...st,
-            name: defShop.staff[sIdx]?.name ?? st.name,
-          }))
-        : defShop.staff;
-    return {
-      ...defShop,
-      ...savedShop,
-      name: defShop.name,
-      businessType: defShop.businessType,
-      locality: defShop.locality,
-      upgradePotential: defShop.upgradePotential,
-      x: defShop.x,
-      z: defShop.z,
-      rotY: defShop.rotY,
-      ingredients: { ...defShop.ingredients, ...(savedShop.ingredients || {}) },
-      trayItems: Array.isArray(savedShop.trayItems) ? savedShop.trayItems : [],
-      dailyLedger: { ...defShop.dailyLedger, ...(savedShop.dailyLedger || {}) },
-      upgrades: { ...defShop.upgrades, ...(savedShop.upgrades || {}) },
-      prices: { ...defShop.prices, ...(savedShop.prices || {}) },
-      stock: { ...defShop.stock, ...(savedShop.stock || {}) },
-      staff: savedStaff,
-    };
-  });
-
-  const mergedStats = { ...def.stats, ...(r.stats || {}) };
-  if (hasDevanagari(mergedStats.name)) mergedStats.name = def.stats.name;
-  if (hasDevanagari(mergedStats.profession)) {
-    const ownCnt = mergedShops.filter((s) => s.owned).length;
-    mergedStats.profession = ownCnt > 1 ? 'Bikaneri Vyapar Seth' : ownCnt === 1 ? 'Dukaan Malik' : r.job?.employed ? 'Thela Sahayak (Bhanwarji)' : def.stats.profession;
-  }
-
-  return {
-    ...def,
-    ...r,
-    schemaVersion: 2,
-    day: Number.isFinite(r.day) ? (r.day as number) : def.day,
-    timeOfDayMinutes: Number.isFinite(r.timeOfDayMinutes) ? (r.timeOfDayMinutes as number) : def.timeOfDayMinutes,
-    chapterIndex: Number.isFinite(r.chapterIndex) ? (r.chapterIndex as number) : def.chapterIndex,
-    cameraMode: r.cameraMode === 'first' ? 'first' : 'third',
-    playerPos: {
-      x: Number.isFinite(pos.x) ? pos.x : def.playerPos.x,
-      y: Number.isFinite(pos.y) ? pos.y : def.playerPos.y,
-      z: Number.isFinite(pos.z) ? pos.z : def.playerPos.z,
-      rotY: Number.isFinite(pos.rotY) ? pos.rotY : def.playerPos.rotY,
-    },
-    stats: mergedStats,
-    job: { ...def.job, ...(r.job || {}) },
-    audioSettings: { ...def.audioSettings, ...(r.audioSettings || {}) },
-    graphicsSettings: { ...def.graphicsSettings, ...(r.graphicsSettings || {}) },
-    questState:
-      r.questState && Array.isArray(r.questState.quests) && r.questState.quests.length > 0
-        ? {
-            ...def.questState,
-            ...r.questState,
-            quests: def.questState.quests.map((dq) => {
-              const savedQ = r.questState?.quests?.find((sq) => sq.id === dq.id);
-              if (!savedQ) return dq;
-              return {
-                ...dq,
-                ...savedQ,
-                title: dq.title,
-                description: dq.description,
-                rewardText: dq.rewardText,
-                steps: dq.steps.map((ds) => {
-                  const savedS = savedQ.steps?.find((ss) => ss.id === ds.id);
-                  return savedS ? { ...ds, ...savedS, text: ds.text, hint: ds.hint } : ds;
-                }),
-              };
-            }),
-          }
-        : def.questState,
-    dailyHistory: Array.isArray(r.dailyHistory) ? r.dailyHistory : [],
-    shops: mergedShops,
-    competitors:
-      Array.isArray(r.competitors) && r.competitors.length === def.competitors.length
-        ? def.competitors.map((dc, i) => ({ ...r.competitors![i], name: dc.name, locality: dc.locality }))
-        : def.competitors,
-    houses:
-      Array.isArray(r.houses) && r.houses.length === def.houses.length
-        ? def.houses.map((dh, i) => ({ ...r.houses![i], name: dh.name, locality: dh.locality }))
-        : def.houses,
-    vehicles:
-      Array.isArray(r.vehicles) && r.vehicles.length === def.vehicles.length
-        ? def.vehicles.map((dv, i) => ({
-            ...r.vehicles![i],
-            name: dv.name,
-            maxSpeed: dv.maxSpeed,
-            accel: dv.accel,
-          }))
-        : def.vehicles,
-    navTarget: r.navTarget && hasDevanagari(r.navTarget.label) ? def.navTarget : (r.navTarget ?? def.navTarget),
-    pendingOrders: Array.isArray(r.pendingOrders) ? r.pendingOrders : [],
-  };
+  return sanitizeSaveState(raw);
 }
 
 export async function clearSavedGame(): Promise<void> {
@@ -529,18 +637,41 @@ export async function clearSavedGame(): Promise<void> {
 }
 
 export function registerAutoSave(getState: () => SaveState): () => void {
+  const cleanups: Array<() => void> = [];
   try {
     if (window.pillowfort?.storage?.onAutoSave) {
-      return window.pillowfort.storage.onAutoSave(
+      const off = window.pillowfort.storage.onAutoSave(
         () => ({ [SAVE_KEY]: structuredClone(getState()) }),
         { intervalMs: 12000 }
       );
+      if (typeof off === 'function') cleanups.push(off);
     }
   } catch {}
-  return () => {};
+
+  if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+    const persistNow = () => {
+      void saveGameState(getState());
+    };
+    const timer = window.setInterval(persistNow, 12000);
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') persistNow();
+    };
+    window.addEventListener('pagehide', persistNow);
+    document.addEventListener('visibilitychange', onVisibility);
+    cleanups.push(() => {
+      window.clearInterval(timer);
+      window.removeEventListener('pagehide', persistNow);
+      document.removeEventListener('visibilitychange', onVisibility);
+    });
+  }
+
+  return () => {
+    for (const fn of cleanups) fn();
+  };
 }
 
 export function setTouchControls(mode: 'none' | 'play' | 'drive', lookCb?: (dx: number, dy: number) => void): void {
+  nativeTouchCtrl?.setMode(mode);
   if (mode === 'none') {
     window.pillowfort?.gamepad?.setControls(null);
   } else if (mode === 'drive') {

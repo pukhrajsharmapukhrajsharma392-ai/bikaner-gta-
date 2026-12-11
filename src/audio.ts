@@ -87,7 +87,15 @@ export class AudioEngine {
   }
 
   public unlock(): void {
-    if (this.unlocked) return;
+    if (this.unlocked) {
+      if (this.ctx && this.ctx.state === 'suspended') {
+        void this.ctx.resume().catch(() => {});
+      }
+      if (this.bgm && !this.settings.muted && this.bgm.paused) {
+        void this.bgm.play().catch(() => {});
+      }
+      return;
+    }
     this.unlocked = true;
 
     try {
@@ -165,8 +173,19 @@ export class AudioEngine {
       'assets/audio/vo_friend_praise.mp3',
       ...Object.values(this.customAssetPack),
     ];
-    for (const url of voUrls) {
+    const priorityUrls = voUrls.slice(0, 10);
+    const deferredUrls = voUrls.slice(10);
+    for (const url of priorityUrls) {
       void this.preloadBuffer(this.voBuffers, url, url);
+    }
+    // Stagger secondary voice preloads in small batches so mobile connections are not saturated on startup
+    for (let i = 0; i < deferredUrls.length; i += 6) {
+      const batch = deferredUrls.slice(i, i + 6);
+      setTimeout(() => {
+        for (const url of batch) {
+          void this.preloadBuffer(this.voBuffers, url, url);
+        }
+      }, 350 + (i / 6) * 450);
     }
   }
 

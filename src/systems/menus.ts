@@ -13,6 +13,8 @@ import {
   ShopData,
 } from '../types';
 import { settingsForPreset } from './graphics_settings';
+import { sanitizeSaveState } from '../platform';
+import { REFUEL_COST } from './economy';
 
 export interface MenuHostCallbacks {
   getSave: () => SaveState;
@@ -215,6 +217,13 @@ export function renderSettingsMenu(host: MenuHostCallbacks): void {
             <option value="far" ${g.viewDistance === 'far' ? 'selected' : ''}>Full Distance (Far)</option>
           </select>
         </label>
+        <label>Touch Controls (Mobile)
+          <select id="gs-touch">
+            <option value="auto" ${(g.touchMode ?? 'auto') === 'auto' ? 'selected' : ''}>Auto (Phone/Touch)</option>
+            <option value="on" ${g.touchMode === 'on' ? 'selected' : ''}>Hamesha Chalu (On)</option>
+            <option value="off" ${g.touchMode === 'off' ? 'selected' : ''}>Band (Off)</option>
+          </select>
+        </label>
       </div>
       <div class="sim-check-row">
         <label><input type="checkbox" id="gs-fx" ${g.effects ? 'checked' : ''} /> Atmosphere Effects & Bloom</label>
@@ -245,7 +254,7 @@ export function renderSettingsMenu(host: MenuHostCallbacks): void {
   document.querySelectorAll('[data-preset]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const p = (btn as HTMLElement).dataset.preset as GraphicsPreset;
-      const next = settingsForPreset(p, s.graphicsSettings.showFps);
+      const next = settingsForPreset(p, s.graphicsSettings.showFps, s.graphicsSettings.touchMode);
       host.onUpdateGraphics(next);
       renderSettingsMenu(host);
     });
@@ -258,6 +267,7 @@ export function renderSettingsMenu(host: MenuHostCallbacks): void {
     const tex = (document.getElementById('gs-tex') as HTMLSelectElement).value as GraphicsSettings['textures'];
     const aa = (document.getElementById('gs-aa') as HTMLSelectElement).value as GraphicsSettings['antialiasing'];
     const dist = (document.getElementById('gs-dist') as HTMLSelectElement).value as GraphicsSettings['viewDistance'];
+    const touchMode = (document.getElementById('gs-touch') as HTMLSelectElement).value as GraphicsSettings['touchMode'];
     const fx = (document.getElementById('gs-fx') as HTMLInputElement).checked;
     const mb = (document.getElementById('gs-mb') as HTMLInputElement).checked;
     const vs = (document.getElementById('gs-vs') as HTMLInputElement).checked;
@@ -274,9 +284,10 @@ export function renderSettingsMenu(host: MenuHostCallbacks): void {
       motionBlur: mb,
       vsync: vs,
       showFps: sfps,
+      touchMode,
     });
   };
-  ['gs-res', 'gs-fps', 'gs-shd', 'gs-tex', 'gs-aa', 'gs-dist', 'gs-fx', 'gs-mb', 'gs-vs', 'gs-sfps'].forEach((id) => {
+  ['gs-res', 'gs-fps', 'gs-shd', 'gs-tex', 'gs-aa', 'gs-dist', 'gs-touch', 'gs-fx', 'gs-mb', 'gs-vs', 'gs-sfps'].forEach((id) => {
     document.getElementById(id)?.addEventListener('change', applyCustomGfx);
   });
 
@@ -572,7 +583,7 @@ export function renderVehicleMenu(host: MenuHostCallbacks): void {
         </div>
         <div class="sim-card-acts">
           <button class="btn-sec small-btn" data-v-nav="${v.id}">GPS Rasta Dikhao</button>
-          ${v.fuel < 95 && v.owned ? `<button class="btn-sec small-btn" data-v-fuel="${v.id}">Tank Full Karo (₹60)</button>` : ''}
+          ${v.fuel < 99 && v.owned ? `<button class="btn-sec small-btn" data-v-fuel="${v.id}">Tank Full Karo (₹${REFUEL_COST})</button>` : ''}
           ${!v.owned ? `<button class="btn-pri small-btn" data-v-buy="${v.id}" ${s.stats.money < v.price ? 'disabled' : ''}>Kharido ₹${toMarwariDigits(v.price)}</button>` : ''}
         </div>
       </div>`
@@ -690,9 +701,10 @@ export function renderSaveLoadMenu(host: MenuHostCallbacks): void {
     const file = (e.target as HTMLInputElement).files?.[0];
     if (!file) return;
     try {
-      const parsed = JSON.parse(await file.text()) as SaveState;
-      if (!parsed || !parsed.stats || !parsed.shops) throw new Error('Invalid save');
-      await host.onImportSave(parsed);
+      const parsedRaw = JSON.parse(await file.text()) as unknown;
+      const sanitized = sanitizeSaveState(parsedRaw);
+      if (!sanitized) throw new Error('Invalid save');
+      await host.onImportSave(sanitized);
       host.showToast('Backup load ho gaya!');
       host.closeModal();
     } catch {

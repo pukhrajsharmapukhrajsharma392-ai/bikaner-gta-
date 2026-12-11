@@ -1,7 +1,18 @@
 import * as THREE from 'three';
 import { GraphicsPreset, GraphicsSettings } from '../types';
 
+/** Detect coarse-pointer or phone/tablet viewports safely (Node-safe). */
+export function isLikelyMobileDevice(): boolean {
+  if (typeof window === 'undefined') return false;
+  const coarse = typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
+  const touchPts = typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0;
+  return coarse || (touchPts && window.innerWidth <= 1024);
+}
+
 export function createDefaultGraphicsSettings(): GraphicsSettings {
+  if (isLikelyMobileDevice()) {
+    return settingsForPreset('medium', false);
+  }
   return {
     preset: 'high',
     resolutionScale: 1.0,
@@ -17,7 +28,11 @@ export function createDefaultGraphicsSettings(): GraphicsSettings {
   };
 }
 
-export function settingsForPreset(preset: GraphicsPreset, currentShowFps = false): GraphicsSettings {
+export function settingsForPreset(
+  preset: GraphicsPreset,
+  currentShowFps = false,
+  currentTouchMode: GraphicsSettings['touchMode'] = 'auto'
+): GraphicsSettings {
   if (preset === 'low') {
     return {
       preset,
@@ -31,6 +46,7 @@ export function settingsForPreset(preset: GraphicsPreset, currentShowFps = false
       motionBlur: false,
       vsync: true,
       showFps: currentShowFps,
+      touchMode: currentTouchMode,
     };
   }
   if (preset === 'medium') {
@@ -46,6 +62,7 @@ export function settingsForPreset(preset: GraphicsPreset, currentShowFps = false
       motionBlur: false,
       vsync: true,
       showFps: currentShowFps,
+      touchMode: currentTouchMode,
     };
   }
   if (preset === 'ultra') {
@@ -61,11 +78,22 @@ export function settingsForPreset(preset: GraphicsPreset, currentShowFps = false
       motionBlur: true,
       vsync: true,
       showFps: currentShowFps,
+      touchMode: currentTouchMode,
     };
   }
   return {
-    ...createDefaultGraphicsSettings(),
+    preset: 'high',
+    resolutionScale: 1.0,
+    targetFps: 60,
+    shadows: 'high',
+    textures: 'high',
+    antialiasing: 'msaa4',
+    viewDistance: 'far',
+    effects: true,
+    motionBlur: false,
+    vsync: true,
     showFps: currentShowFps,
+    touchMode: currentTouchMode,
   };
 }
 
@@ -95,8 +123,9 @@ export function applyGraphicsToRenderer(
   camera: THREE.PerspectiveCamera,
   sunLight: THREE.DirectionalLight
 ): void {
-  const baseDpr = Math.min(window.devicePixelRatio || 1, 2);
-  const pixelRatio = Math.max(0.5, Math.min(2, baseDpr * settings.resolutionScale));
+  const maxDpr = isLikelyMobileDevice() ? 1.75 : 2.0;
+  const baseDpr = Math.min(window.devicePixelRatio || 1, maxDpr);
+  const pixelRatio = Math.max(0.5, Math.min(maxDpr, baseDpr * settings.resolutionScale));
   renderer.setPixelRatio(pixelRatio);
 
   const shadowEnabled = settings.shadows !== 'off';

@@ -18,6 +18,7 @@ export interface GraphicsSettings {
   motionBlur: boolean;
   vsync: boolean;
   showFps: boolean;
+  touchMode?: 'auto' | 'on' | 'off';
 }
 
 export type SnackId = 'kachori' | 'samosa' | 'bhujia' | 'mirchi_bada' | 'jalebi' | 'chai';

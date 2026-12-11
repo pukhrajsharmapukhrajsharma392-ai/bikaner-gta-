@@ -27,6 +27,7 @@ import {
   toMarwariDigits,
 } from './marwari';
 import {
+  attachNativeTouchController,
   clearSavedGame,
   createDefaultSaveState,
   createEmptyLedger,
@@ -35,12 +36,20 @@ import {
   saveGameState,
   setTouchControls,
 } from './platform';
-import { EconomySystem } from './systems/economy';
+import {
+  calculateIngredientOrderCost,
+  calculateUpgradeCost,
+  EconomySystem,
+  REFUEL_COST,
+  sanitizeSnackPrice,
+} from './systems/economy';
 import { GameEventBus } from './systems/event_bus';
 import {
   applyGraphicsToRenderer,
+  isLikelyMobileDevice,
   PerformanceMonitor,
 } from './systems/graphics_settings';
+import { NativeTouchController } from './touch_controls';
 import { PhysicsSystem } from './systems/physics';
 import { QuestSystem, resetDailyJobQuest } from './systems/quests';
 import { CitySimulation, formatOrderSummary, ShopCustomerAgent } from './traffic_customers';
@@ -71,10 +80,13 @@ import {
 class BikaneriDhandhaGame {
   private renderer!: THREE.WebGLRenderer;
   private composer!: EffectComposer;
+  private renderTarget!: THREE.WebGLRenderTarget;
   private bloomPass!: UnrealBloomPass;
+  private usePostProcessing = true;
   private scene!: THREE.Scene;
   private camera!: THREE.PerspectiveCamera;
   private timer = new THREE.Timer();
+  private touchCtrl!: NativeTouchController;
 
   private audio = new AudioEngine();
   private bus = new GameEventBus();
@@ -106,6 +118,7 @@ class BikaneriDhandhaGame {
   private activeVehicle: VehicleInstance | null = null;
   private keys = new Set<string>();
   private draggingLook = false;
+  private activeLookPointerId: number | null = null;
   private lastMouseX = 0;
   private lastMouseY = 0;
   private weatherTimer = 0;
@@ -136,7 +149,8 @@ class BikaneriDhandhaGame {
   public async boot(): Promise<void> {
     const canvas = document.getElementById('game-canvas') as HTMLCanvasElement;
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
-    const dpr = Math.min(window.devicePixelRatio, 2);
+    const maxDpr = isLikelyMobileDevice() ? 1.75 : 2;
+    const dpr = Math.min(window.devicePixelRatio || 1, maxDpr);
     this.renderer.setPixelRatio(dpr);
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -151,7 +165,7 @@ class BikaneriDhandhaGame {
     this.camera = new THREE.PerspectiveCamera(58, window.innerWidth / window.innerHeight, 0.12, 2950);
     this.scene.add(this.camera);
 
-    const msaaSamples = Math.min(4, this.renderer.capabilities.maxSamples || 0);
+    const msaaSamples = Math.min(isLikelyMobileDevice() ? 2 : 4, this.renderer.capabilities.maxSamples || 0);
     const renderTarget = new THREE.WebGLRenderTarget(
       Math.max(1, Math.floor(window.innerWidth * dpr)),
       Math.max(1, Math.floor(window.innerHeight * dpr)),
@@ -160,6 +174,7 @@ class BikaneriDhandhaGame {
         samples: msaaSamples,
       }
     );
+    this.renderTarget = renderTarget;
     this.composer = new EffectComposer(this.renderer, renderTarget);
     this.composer.setSize(window.innerWidth, window.innerHeight);
     this.composer.addPass(new RenderPass(this.scene, this.camera));
@@ -242,6 +257,10 @@ class BikaneriDhandhaGame {
 
     const loop = (t: number) => {
       this.timer.update(t);
+      if (document.hidden) {
+        requestAnimationFrame(loop);
+        return;
+      }
       const rawDt = this.timer.getDelta();
       const targetFps = this.save.graphicsSettings.targetFps;
       if (targetFps === 30) {
@@ -257,10 +276,58 @@ class BikaneriDhandhaGame {
         const dt = Math.min(0.05, rawDt);
         this.step(dt);
       }
-      this.composer.render();
+      if (this.usePostProcessing) {
+        this.composer.render();
+      } else {
+        this.renderer.render(this.scene, this.camera);
+      }
       requestAnimationFrame(loop);
     };
     requestAnimationFrame(loop);
+
+    this.touchCtrl = new NativeTouchController({
+      onInteract: () => {
+        this.audio.unlock();
+        if (this.ui.isModalOpen || this.screen !== 'playing') return;
+        if (this.activeVehicle) this.exitVehicle();
+        else if (this.currentTarget) this.triggerInteraction(this.currentTarget);
+      },
+      onJump: () => {
+        this.audio.unlock();
+      },
+      onDrop: () => {
+        if (!this.ui.isModalOpen && !this.activeVehicle && this.carried) {
+          this.audio.playSfx('click');
+          this.handleDiscardCarried();
+        }
+      },
+      onCamera: () => {
+        if (!this.ui.isModalOpen && !this.activeVehicle) {
+          this.audio.playSfx('click');
+          this.toggleCamera();
+        }
+      },
+      onMap: () => {
+        if (!this.activeVehicle && this.screen === 'playing') {
+          this.audio.playSfx('click');
+          if (this.ui.isModalOpen) this.ui.closeModal();
+          else this.ui.openFullMapModal(this.save);
+        }
+      },
+      onHorn: () => {
+        if (this.activeVehicle && !this.ui.isModalOpen) {
+          this.audio.playSfx('horn', 0.65);
+          this.hornAlertPos = this.playerPos.clone();
+          this.hornAlertTimer = 0.6;
+        }
+      },
+      onExitVehicle: () => {
+        if (this.activeVehicle && !this.ui.isModalOpen) {
+          this.exitVehicle();
+        }
+      },
+    });
+    attachNativeTouchController(this.touchCtrl);
 
     this.ui = new MarwariUI(this.audio, {
       onSaveRequested: () => this.persistSave(true),
@@ -269,6 +336,7 @@ class BikaneriDhandhaGame {
       },
       onImportSave: async (imported) => {
         this.save = imported;
+        this.resetTransientRuntimeState();
         this.audio.applySettings(this.save.audioSettings);
         this.applyGraphicsSettings(this.save.graphicsSettings);
         this.setCarried(null);
@@ -305,9 +373,11 @@ class BikaneriDhandhaGame {
       },
       onAudioSettingsChanged: () => {
         this.save.audioSettings = { ...this.audio.settings };
+        void this.persistSave(false);
       },
       onGraphicsSettingsChanged: (next) => {
         this.applyGraphicsSettings(next);
+        void this.persistSave(false);
       },
       onSelectQuest: (qid) => {
         this.quests.setActiveQuest(qid);
@@ -333,6 +403,9 @@ class BikaneriDhandhaGame {
       onModalToggle: (open) => {
         if (open) {
           this.keys.clear();
+          this.touchCtrl?.resetAllInputs();
+          this.draggingLook = false;
+          this.activeLookPointerId = null;
           setTouchControls('none');
         } else if (this.screen === 'playing') {
           setTouchControls(this.activeVehicle ? 'drive' : 'play', (dx, dy) => this.rotateCam(dx, dy));
@@ -426,9 +499,23 @@ class BikaneriDhandhaGame {
 
   private applyGraphicsSettings(settings: GraphicsSettings): void {
     this.save.graphicsSettings = { ...settings };
+    this.touchCtrl?.setDeviceOverride(settings.touchMode);
+    this.usePostProcessing = settings.effects || settings.antialiasing !== 'off';
     if (this.renderer && this.camera && this.env) {
       applyGraphicsToRenderer(settings, this.renderer, this.camera, this.env.sunLight);
       this.env.syncFarPlane(this.camera.far);
+      if (this.renderTarget) {
+        const wantSamples =
+          settings.antialiasing === 'msaa4'
+            ? Math.min(4, this.renderer.capabilities.maxSamples || 0)
+            : settings.antialiasing === 'fxaa'
+            ? Math.min(2, this.renderer.capabilities.maxSamples || 0)
+            : 0;
+        if (this.renderTarget.samples !== wantSamples) {
+          this.renderTarget.samples = wantSamples;
+          this.renderTarget.dispose();
+        }
+      }
       if (this.composer) {
         this.composer.setPixelRatio(this.renderer.getPixelRatio());
         this.composer.setSize(window.innerWidth, window.innerHeight);
@@ -439,12 +526,31 @@ class BikaneriDhandhaGame {
     }
   }
 
+  private resetTransientRuntimeState(): void {
+    this.activeVehicle = null;
+    this.keys.clear();
+    this.touchCtrl?.resetAllInputs();
+    this.draggingLook = false;
+    this.activeLookPointerId = null;
+    this.hornAlertTimer = 0;
+    this.hornAlertPos = null;
+    this.cinematicFocus = null;
+    this.playerVelY = 0;
+    this.onGround = true;
+    const vehHud = document.getElementById('vehicle-hud');
+    if (vehHud) vehHud.style.display = 'none';
+    if (this.playerChar) {
+      this.playerChar.root.visible = this.save.cameraMode === 'third';
+    }
+  }
+
   private returnToTitleScreen(): void {
     this.screen = 'title';
     this.ui.closeModal();
+    this.resetTransientRuntimeState();
     document.getElementById('hud')!.classList.remove('visible');
     document.getElementById('title-overlay')!.classList.remove('hidden');
-    document.getElementById('btn-continue')!.style.display = 'inline-block';
+    document.getElementById('btn-continue')!.style.display = 'inline-flex';
     setTouchControls('none');
     void this.persistSave(false);
     this.updateWindowGameState();
@@ -454,15 +560,18 @@ class BikaneriDhandhaGame {
     await clearSavedGame();
     this.save = createDefaultSaveState();
     this.arrivedJobStallNotified = false;
+    this.resetTransientRuntimeState();
     this.audio.applySettings(this.save.audioSettings);
     this.applyGraphicsSettings(this.save.graphicsSettings);
     this.setCarried(null);
     this.cookingSlots = [];
     this.applyLoadedStateToWorld();
+    await this.persistSave(false);
     this.startIntroThenPlay();
   }
 
   private executeContinueStart(): void {
+    this.resetTransientRuntimeState();
     this.audio.applySettings(this.save.audioSettings);
     this.applyGraphicsSettings(this.save.graphicsSettings);
     this.setCarried(null);
@@ -630,21 +739,28 @@ class BikaneriDhandhaGame {
     canvas.addEventListener('pointerdown', (e) => {
       if (this.screen !== 'playing' || this.ui.isModalOpen) return;
       this.audio.unlock();
+      if (this.activeLookPointerId !== null && this.activeLookPointerId !== e.pointerId) return;
+      this.activeLookPointerId = e.pointerId;
       this.draggingLook = true;
       this.lastMouseX = e.clientX;
       this.lastMouseY = e.clientY;
     });
     window.addEventListener('pointermove', (e) => {
-      if (!this.draggingLook) return;
+      if (!this.draggingLook || e.pointerId !== this.activeLookPointerId) return;
       const dx = e.clientX - this.lastMouseX;
       const dy = e.clientY - this.lastMouseY;
       this.lastMouseX = e.clientX;
       this.lastMouseY = e.clientY;
-      this.rotateCam(dx, dy);
+      const mult = e.pointerType === 'touch' ? 1.25 : 1.0;
+      this.rotateCam(dx * mult, dy * mult);
     });
-    window.addEventListener('pointerup', () => {
+    const endLookPointer = (e: PointerEvent) => {
+      if (e.pointerId !== this.activeLookPointerId) return;
       this.draggingLook = false;
-    });
+      this.activeLookPointerId = null;
+    };
+    window.addEventListener('pointerup', endLookPointer);
+    window.addEventListener('pointercancel', endLookPointer);
   }
 
   private rotateCam(dx: number, dy: number): void {
@@ -702,6 +818,16 @@ class BikaneriDhandhaGame {
       if (t >= 1) {
         this.enterPlayingImmediately();
       }
+      return;
+    }
+
+    // Pause simulation progression cleanly while any modal/pause menu is open
+    if (this.ui.isModalOpen) {
+      const idleState: AnimState = this.actionAnim ?? (this.carried ? 'carry' : 'idle');
+      updateCharacterAnimation(this.playerChar, idleState, dt);
+      updateFirstPersonHands(this.fpHands, idleState, Boolean(this.carried), dt, this.save.stats.shirtColor);
+      this.updateCamera(dt);
+      this.syncHudFrame(dt);
       return;
     }
 
@@ -871,6 +997,10 @@ class BikaneriDhandhaGame {
       this.currentTarget ? `[E] ${this.currentTarget.label}` : null,
       this.currentTarget ? () => this.triggerInteraction(this.currentTarget!) : null
     );
+    this.touchCtrl?.updateContext(
+      this.currentTarget ? this.currentTarget.label : null,
+      Boolean(this.carried)
+    );
 
     // 10. Nav beacon (pulsing ground ring + overhead diamond marker)
     if (this.save.navTarget) {
@@ -931,6 +1061,10 @@ class BikaneriDhandhaGame {
       }
     }
 
+    this.syncHudFrame(dt);
+  }
+
+  private syncHudFrame(dt: number): void {
     const shopCusts = this.activeShopCache ? this.citySim.getActiveOrdersForShop(this.activeShopCache.id) : [];
     const shopSlots = this.activeShopCache
       ? this.cookingSlots.filter((s) => s.shopId === this.activeShopCache!.id)
@@ -1039,15 +1173,17 @@ class BikaneriDhandhaGame {
   }
 
   private updatePlayerMovement(dt: number): void {
-    let f = 0;
-    let r = 0;
+    let f = this.touchCtrl?.state.moveY ?? 0;
+    let r = this.touchCtrl?.state.moveX ?? 0;
     if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) f += 1;
     if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) f -= 1;
     if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) r += 1;
     if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) r -= 1;
 
-    const sprinting = (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight')) && this.save.stats.stamina > 8;
-    const moving = f !== 0 || r !== 0;
+    const wantSprint = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || Boolean(this.touchCtrl?.state.sprint);
+    const sprinting = wantSprint && this.save.stats.stamina > 8;
+    const inputMag = Math.min(1, Math.hypot(f, r));
+    const moving = inputMag > 0.05;
 
     const weightFactor =
       this.carried?.kind === 'prop'
@@ -1073,7 +1209,7 @@ class BikaneriDhandhaGame {
       const strBonus = 1 + (this.save.stats.strength - 50) * 0.003;
       const carrySlow = 1 - weightFactor * 0.28;
       const fatigueSlow = this.save.stats.thirst < 12 || this.save.stats.energy < 12 ? 0.85 : 1;
-      const spd = (sprinting ? 8.2 : 4.6) * strBonus * carrySlow * fatigueSlow;
+      const spd = (sprinting ? 8.2 : 4.6) * inputMag * strBonus * carrySlow * fatigueSlow;
       dxMove = moveDir.x * spd * dt;
       dzMove = moveDir.z * spd * dt;
 
@@ -1100,7 +1236,9 @@ class BikaneriDhandhaGame {
       Math.min(1, dt * 10)
     );
 
-    if (this.keys.has('Space') && this.onGround && this.save.stats.stamina > 6) {
+    const jumpPressed = this.keys.has('Space') || Boolean(this.touchCtrl?.state.jumpRequested);
+    if (this.touchCtrl) this.touchCtrl.state.jumpRequested = false;
+    if (jumpPressed && this.onGround && this.save.stats.stamina > 6) {
       this.playerVelY = 6.2 * (1 - weightFactor * 0.25);
       this.onGround = false;
       this.save.stats.stamina = Math.max(0, this.save.stats.stamina - 6);
@@ -1172,10 +1310,12 @@ class BikaneriDhandhaGame {
     const v = this.activeVehicle!;
     let throttle = 0;
     let steer = 0;
-    if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) throttle += 1;
-    if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) throttle -= 1;
-    if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) steer += 1;
-    if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) steer -= 1;
+    if (this.keys.has('KeyW') || this.keys.has('ArrowUp') || this.touchCtrl?.state.throttle) throttle += 1;
+    if (this.keys.has('KeyS') || this.keys.has('ArrowDown') || this.touchCtrl?.state.brake) throttle -= 1;
+    if (this.keys.has('KeyA') || this.keys.has('ArrowLeft') || this.touchCtrl?.state.steerLeft) steer += 1;
+    if (this.keys.has('KeyD') || this.keys.has('ArrowRight') || this.touchCtrl?.state.steerRight) steer -= 1;
+    throttle = Math.max(-1, Math.min(1, throttle));
+    steer = Math.max(-1, Math.min(1, steer));
 
     if (v.data.fuel <= 0.1) throttle = 0;
 
@@ -2012,17 +2152,23 @@ class BikaneriDhandhaGame {
     this.ui.showToast(`${INGREDIENT_NAMES[ing]} haath mein liyo.`);
   }
 
-  private handleOrderIngredient(shopId: string, ing: IngredientId, qty: number, cost: number): void {
+  private handleOrderIngredient(shopId: string, ing: IngredientId, qty: number, _cost: number): void {
     const shop = this.save.shops.find((s) => s.id === shopId);
     if (!shop) return;
-    if (!shop.isJobStall && this.save.stats.money < cost) {
+    const calc = calculateIngredientOrderCost(shop, ing, qty);
+    if (!calc.valid) {
+      this.ui.showToast('Galat order sankhya ya saamaan hai!');
+      return;
+    }
+    const authoritativeCost = calc.cost;
+    if (!shop.isJobStall && this.save.stats.money < authoritativeCost) {
       this.ui.showToast('Saamaan mangvaan khaatar poora paisa koni!');
       return;
     }
     if (!shop.isJobStall) {
-      this.save.stats.money -= cost;
-      shop.dailyExpenses += cost;
-      shop.dailyLedger.ingredientCost += cost;
+      this.save.stats.money -= authoritativeCost;
+      shop.dailyExpenses += authoritativeCost;
+      shop.dailyLedger.ingredientCost += authoritativeCost;
     } else {
       this.speak('owner_stock_ok', 'normal');
     }
@@ -2031,10 +2177,10 @@ class BikaneriDhandhaGame {
     this.save.pendingOrders.push({
       id: `ord_${Date.now()}_${Math.random()}`,
       shopId,
-      label: `${INGREDIENT_NAMES[ing]} ×${qty}`,
+      label: `${INGREDIENT_NAMES[ing]} ×${calc.qty}`,
       ingredientId: ing,
-      qty,
-      cost,
+      qty: calc.qty,
+      cost: authoritativeCost,
       deliverAtMinutes: deliverAt,
     });
     this.audio.playSfx('cash', 0.5);
@@ -2493,17 +2639,22 @@ class BikaneriDhandhaGame {
   private handleBuyUpgrade(
     shopId: string,
     key: 'interiorLevel' | 'equipmentLevel' | 'marketingLevel' | 'cleanliness',
-    cost: number
+    _cost: number
   ): void {
     const shop = this.save.shops.find((s) => s.id === shopId);
-    if (!shop) return;
-    if (this.save.stats.money < cost) {
+    if (!shop || !shop.owned) return;
+    const calc = calculateUpgradeCost(shop, key);
+    if (!calc.valid) {
+      this.ui.showToast('Yo upgrade pehla soon pooro ho chukyo hai!');
+      return;
+    }
+    if (this.save.stats.money < calc.cost) {
       this.ui.showToast('Upgrade khaatar paisa kam hai sa!');
       return;
     }
-    this.save.stats.money -= cost;
-    shop.dailyExpenses += cost;
-    shop.dailyLedger.maintenanceCost += cost;
+    this.save.stats.money -= calc.cost;
+    shop.dailyExpenses += calc.cost;
+    shop.dailyLedger.maintenanceCost += calc.cost;
     if (key === 'cleanliness') {
       shop.upgrades.cleanliness = 100;
     } else {
@@ -2536,7 +2687,7 @@ class BikaneriDhandhaGame {
   private handleUpdatePrice(shopId: string, snackId: SnackId, price: number): void {
     const shop = this.save.shops.find((s) => s.id === shopId);
     if (!shop) return;
-    shop.prices[snackId] = price;
+    shop.prices[snackId] = sanitizeSnackPrice(price, shop.prices[snackId]);
     this.audio.playSfx('click');
   }
 
@@ -2651,11 +2802,15 @@ class BikaneriDhandhaGame {
   private handleRefuelVehicle(vehicleId: string): void {
     const inst = this.world.vehicleInstances.get(vehicleId);
     if (!inst) return;
-    if (this.save.stats.money < 60) {
-      this.ui.showToast('Petrol khaatar ₹60 chaahije.');
+    if (inst.data.fuel >= 99) {
+      this.ui.showToast('Tanki pehla soon poori bhari hai!');
       return;
     }
-    this.save.stats.money -= 60;
+    if (this.save.stats.money < REFUEL_COST) {
+      this.ui.showToast(`Petrol khaatar ₹${REFUEL_COST} chaahije.`);
+      return;
+    }
+    this.save.stats.money -= REFUEL_COST;
     inst.data.fuel = 100;
     this.audio.playSfx('cash', 0.45);
     this.ui.showToast('Tanki full ho gi!');
