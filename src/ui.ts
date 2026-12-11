@@ -75,6 +75,7 @@ export interface UiCallbacks {
   onBuyVehicle: (vehicleId: string) => void;
   onTestDriveVehicle?: (vehicleId: string) => void;
   onRefuelVehicle: (vehicleId: string) => void;
+  onRepairVehicle?: (vehicleId: string) => void;
   onSetNavTarget: (label: string, x: number, z: number) => void;
   onFastTravel?: (label: string, x: number, z: number, yaw?: number) => boolean;
   onAudioSettingsChanged: () => void;
@@ -135,6 +136,8 @@ export class MarwariUI {
   private activePromptAction: (() => void) | null = null;
   private lastWorkHtml = '';
   private lastQuestHtml = '';
+  private lastCarriedHtml = '';
+  private lastTimersHtml = '';
   private latestSave: SaveState | null = null;
   private latestCarried: CarriedItem | null = null;
   private latestFps = 60;
@@ -355,15 +358,23 @@ export class MarwariUI {
       }
     }
 
-    // Carried item pill
+    // Carried item pill (cached to avoid per-frame DOM thrash & onclick churn)
     if (carried) {
       this.elCarriedPill.classList.add('visible');
-      this.elCarriedPill.innerHTML = `<span>Haath Mein: <strong>${this.formatCarriedLabel(carried)}</strong></span><button id="btn-drop-carried" class="btn-sm">Chhodo [Q]</button>`;
-      document.getElementById('btn-drop-carried')!.onclick = () => {
-        this.audio.playSfx('click');
-        this.cb.onDiscardCarried();
-      };
+      const carriedHtml = `<span>Haath Mein: <strong>${this.formatCarriedLabel(carried)}</strong></span><button id="btn-drop-carried" class="btn-sm">Chhodo [Q]</button>`;
+      if (carriedHtml !== this.lastCarriedHtml) {
+        this.lastCarriedHtml = carriedHtml;
+        this.elCarriedPill.innerHTML = carriedHtml;
+        const dropBtn = document.getElementById('btn-drop-carried');
+        if (dropBtn) {
+          dropBtn.onclick = () => {
+            this.audio.playSfx('click');
+            this.cb.onDiscardCarried();
+          };
+        }
+      }
     } else {
+      this.lastCarriedHtml = '';
       this.elCarriedPill.classList.remove('visible');
     }
 
@@ -419,10 +430,10 @@ export class MarwariUI {
       this.elWorkHud.classList.remove('visible');
     }
 
-    // Live Cooking Timers (Kadhai & Tea Stove)
+    // Live Cooking Timers (Kadhai & Tea Stove, cached to skip unchanged DOM writes)
     if (cookingSlots.length > 0 && activeShop) {
       this.elKitchenTimers.classList.add('visible');
-      this.elKitchenTimers.innerHTML = cookingSlots
+      const timersHtml = cookingSlots
         .map((slot) => {
           const pct = Math.min(100, Math.round((slot.progress / slot.burnTime) * 100));
           let label = 'Pak Rahyo Hai...';
@@ -448,7 +459,12 @@ export class MarwariUI {
           `;
         })
         .join('');
+      if (timersHtml !== this.lastTimersHtml) {
+        this.lastTimersHtml = timersHtml;
+        this.elKitchenTimers.innerHTML = timersHtml;
+      }
     } else {
+      this.lastTimersHtml = '';
       this.elKitchenTimers.classList.remove('visible');
     }
 
@@ -691,7 +707,9 @@ export class MarwariUI {
       onBuyShopFromMenu: (shopId) => this.cb.onBuyShop(shopId),
       onOpenShopLaptop: (shopId) => this.cb.onOpenShopLaptopById(shopId),
       onBuyVehicleFromMenu: (vid) => this.cb.onBuyVehicle(vid),
+      onTestDriveVehicle: this.cb.onTestDriveVehicle ? (vid) => this.cb.onTestDriveVehicle?.(vid) : undefined,
       onRefuelVehicle: (vid) => this.cb.onRefuelVehicle(vid),
+      onRepairVehicle: this.cb.onRepairVehicle ? (vid) => this.cb.onRepairVehicle?.(vid) : undefined,
       onOpenSubMenu: (which) => this.openSubMenu(which),
     };
   }
@@ -1692,8 +1710,8 @@ export class MarwariUI {
           this.cb.onSetNavTarget(lm.name, lm.x, lm.z);
           selectedTravel = { name: lm.name, x: lm.fx, z: lm.fz, yaw: lm.fyaw };
           bTravel.textContent = `🚕 Safar: ${lm.name.length > 18 ? `${lm.name.slice(0, 16)}..` : lm.name}`;
-          panX = lm.x * 0.5;
-          panZ = lm.z * 0.5;
+          panX = lm.x;
+          panZ = lm.z;
           zoom = Math.max(zoom, 0.35);
           renderMap();
         };

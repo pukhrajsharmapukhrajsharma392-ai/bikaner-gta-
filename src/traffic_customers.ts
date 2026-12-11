@@ -28,7 +28,8 @@ import {
   SnackId,
   VoiceProfile,
 } from './types';
-import { ColliderBox, ShopVisuals } from './world';
+import { ColliderBox, disposeObject3D, ShopVisuals, VehicleInstance } from './world';
+import { SpatialBoxGrid } from './systems/spatial_grid';
 
 export interface CustomerSpeechEvent {
   profile: VoiceProfile;
@@ -103,6 +104,7 @@ interface TrafficVehicleAgent {
   speed: number;
   minRange: number;
   maxRange: number;
+  halfLength: number;
 }
 
 const CUSTOMER_PROFILES: Array<{ name: string; ga: CustomerGenderAge }> = [
@@ -133,8 +135,22 @@ function roleStyleFromGA(ga: CustomerGenderAge): CharacterRoleStyle {
   return 'cust_m';
 }
 
-function hitsCollider(x: number, z: number, colliders: ColliderBox[], pad = 0.45): boolean {
+const _v0 = new THREE.Vector3();
+const _v1 = new THREE.Vector3();
+
+function hitsCollider(
+  x: number,
+  z: number,
+  colliders: ColliderBox[],
+  pad = 0.45,
+  spatialGrid?: SpatialBoxGrid
+): boolean {
+  if (spatialGrid) {
+    return spatialGrid.hitsPoint(x, z, pad, 1.8);
+  }
   for (const c of colliders) {
+    if (c.minY !== undefined && c.minY > 1.8) continue;
+    if (c.maxY !== undefined && c.maxY < 0.2) continue;
     if (x >= c.minX - pad && x <= c.maxX + pad && z >= c.minZ - pad && z <= c.maxZ + pad) {
       return true;
     }
@@ -227,10 +243,11 @@ export class CitySimulation {
       this.gltfLoader.loadAsync('assets/models/vehicles/thar_og.glb'),
       this.gltfLoader.loadAsync('assets/models/vehicles/bolero_camper.glb'),
     ]);
-    const prepModel = (src: THREE.Group, isSedan: boolean, tintHex?: number) => {
+    const prepModel = (src: THREE.Group, isSedan: boolean, tintHex?: number, rotateFlip = false) => {
       const c = src.clone(true);
       const b = new THREE.Box3().setFromObject(c);
       if (Number.isFinite(b.min.y)) c.position.y -= b.min.y;
+      if (rotateFlip) c.rotation.y = Math.PI;
       c.traverse((o: THREE.Object3D) => {
         if ((o as THREE.Mesh).isMesh) {
           const m = o as THREE.Mesh;
@@ -265,24 +282,35 @@ export class CitySimulation {
       tintHex?: number,
       minRange = -1600,
       maxRange = 1600,
-      speed = 7.5
+      speed = 7.5,
+      rotateFlip = false
     ) => {
-      const g = prepModel(tpl, isSedan, tintHex);
+      const g = prepModel(tpl, isSedan, tintHex, rotateFlip);
       this.scene.add(g);
-      this.traffic.push({ mesh: g, axis, laneCoord: lane, posCoord: start, dir, speed, minRange, maxRange });
+      this.traffic.push({
+        mesh: g,
+        axis,
+        laneCoord: lane,
+        posCoord: start,
+        dir,
+        speed,
+        minRange,
+        maxRange,
+        halfLength: isSedan ? 2.45 : 1.55,
+      });
     };
 
-    // Main 2 km E-W & N-S Arteries (authentic Bikaner SUVs + autos + sedans)
-    addTraffic('ew', -2.2, -75, 1, autoGltf.scene, false);
+    // Main 2 km E-W & N-S Arteries (NS central lanes ±1.55 clear Kote Gate piers ±2.7 cleanly!)
+    addTraffic('ew', -2.2, -75, 1, autoGltf.scene, false, undefined, -1600, 1600, 7.2, true);
     addTraffic('ew', -6.0, 58, -1, fortunerGltf.scene, true, 0xe8ecef, -1600, 1600, 9.2);
     addTraffic('ew', -2.2, -520, 1, tharGltf.scene, true, 0xa88f68, -1600, 1600, 8.6);
-    addTraffic('ew', -6.0, 680, -1, autoGltf.scene, false);
-    addTraffic('ns', 2.2, -70, 1, camperGltf.scene, true, 0xe8e4da, -1600, 1600, 8.2);
-    addTraffic('ns', -2.2, 85, -1, sedanGltf.scene, true, 0x385e7a);
-    addTraffic('ns', 2.2, -820, 1, fortunerGltf.scene, true, 0x1e2226, -1600, 1600, 9.5);
-    addTraffic('ns', -2.2, 850, -1, autoGltf.scene, false);
+    addTraffic('ew', -6.0, 680, -1, autoGltf.scene, false, undefined, -1600, 1600, 7.2, true);
+    addTraffic('ns', 1.55, -70, 1, camperGltf.scene, true, 0xe8e4da, -1600, 1600, 8.2);
+    addTraffic('ns', -1.55, 85, -1, sedanGltf.scene, true, 0x385e7a, -1600, 1600, 7.5, true);
+    addTraffic('ns', 1.55, -820, 1, fortunerGltf.scene, true, 0x1e2226, -1600, 1600, 9.5);
+    addTraffic('ns', -1.55, 850, -1, autoGltf.scene, false, undefined, -1600, 1600, 7.0, true);
     // Junagarh Heritage Boulevard traffic
-    addTraffic('ew', -158.6, 120, 1, autoGltf.scene, false, undefined, -280, 880, 6.8);
+    addTraffic('ew', -158.6, 120, 1, autoGltf.scene, false, undefined, -280, 880, 6.8, true);
     addTraffic('ew', -163.4, 340, -1, tharGltf.scene, true, 0x8f2822, -280, 880, 8.4);
     addTraffic('ew', -158.6, 510, 1, camperGltf.scene, true, 0xe8e4da, -280, 880, 8.0);
   }
@@ -321,10 +349,22 @@ export class CitySimulation {
     });
   }
 
+  public getTrafficWorldPositions(): Array<{ x: number; z: number; halfLen: number; halfWidth: number; axis: 'ns' | 'ew' }> {
+    return this.traffic.map((t) => ({
+      x: t.axis === 'ew' ? t.posCoord : t.laneCoord,
+      z: t.axis === 'ew' ? t.laneCoord : t.posCoord,
+      halfLen: t.halfLength,
+      halfWidth: t.halfLength > 2.0 ? 1.02 : 0.82,
+      axis: t.axis,
+    }));
+  }
+
   public clearCustomersForShop(shopId: string, shopVis?: ShopVisuals): void {
     for (let i = this.shopCustomers.length - 1; i >= 0; i--) {
       if (this.shopCustomers[i].shopId === shopId) {
-        this.scene.remove(this.shopCustomers[i].char.root);
+        const root = this.shopCustomers[i].char.root;
+        this.scene.remove(root);
+        disposeObject3D(root);
         this.shopCustomers.splice(i, 1);
       }
     }
@@ -562,7 +602,9 @@ export class CitySimulation {
     onTransaction: (shopId: string, earned: number, satisfaction: number, repDelta: number, missed?: boolean) => void,
     colliders: ColliderBox[] = [],
     hornPos: THREE.Vector3 | null = null,
-    shouldYieldSignal?: (axis: 'ns' | 'ew', posCoord: number, laneCoord: number, dir: 1 | -1) => boolean
+    shouldYieldSignal?: (axis: 'ns' | 'ew', posCoord: number, laneCoord: number, dir: 1 | -1) => boolean,
+    spatialGrid?: SpatialBoxGrid,
+    parkedVehicles?: Iterable<VehicleInstance>
   ): void {
     const hour = save.timeOfDayMinutes / 60;
     const marketOpen = hour >= 6.5 && hour <= 22.0;
@@ -570,10 +612,10 @@ export class CitySimulation {
     // 1. Ambient pedestrians & Employer
     for (const p of this.pedestrians) {
       if (p.isEmployer) {
-        const toP = playerPos.clone().sub(p.pos);
-        const nearP = toP.length() < 6;
+        _v0.copy(playerPos).sub(p.pos);
+        const nearP = _v0.length() < 6;
         if (nearP) {
-          p.char.root.rotation.y = Math.atan2(-toP.x, -toP.z);
+          p.char.root.rotation.y = Math.atan2(-_v0.x, -_v0.z);
         }
         updateCharacterAnimation(
           p.char,
@@ -590,9 +632,10 @@ export class CitySimulation {
         p.pauseTimer = 0;
         p.reactTimer = 1.6;
         p.expr = 'angry';
-        const away = p.pos.clone().sub(hornPos).setY(0).normalize();
-        if (away.lengthSq() > 0.1) {
-          p.target.copy(p.pos).addScaledVector(away, 8);
+        _v0.copy(p.pos).sub(hornPos).setY(0);
+        if (_v0.lengthSq() > 0.1) {
+          _v0.normalize();
+          p.target.copy(p.pos).addScaledVector(_v0, 8);
         }
       }
       if (p.reactTimer > 0) {
@@ -604,8 +647,8 @@ export class CitySimulation {
         p.pauseTimer -= dt;
         const nearPlayer = p.pos.distanceTo(playerPos) < 3.4;
         if (nearPlayer) {
-          const toP = playerPos.clone().sub(p.pos);
-          p.char.root.rotation.y = Math.atan2(-toP.x, -toP.z);
+          _v0.copy(playerPos).sub(p.pos);
+          p.char.root.rotation.y = Math.atan2(-_v0.x, -_v0.z);
         }
         updateCharacterAnimation(
           p.char,
@@ -618,37 +661,37 @@ export class CitySimulation {
         continue;
       }
 
-      const toTarget = p.target.clone().sub(p.pos);
-      const dist = toTarget.length();
+      _v0.copy(p.target).sub(p.pos);
+      const dist = _v0.length();
       if (dist < 1.2) {
         p.pauseTimer = 1.8 + Math.random() * 2.8;
         p.idleAnim = Math.random() > 0.45 ? 'phone' : 'idle';
         for (let attempt = 0; attempt < 5; attempt++) {
           const nx = (Math.random() - 0.5) * 92;
           const nz = (Math.random() - 0.5) * 68;
-          if (!hitsCollider(nx, nz, colliders, 0.8)) {
+          if (!hitsCollider(nx, nz, colliders, 0.8, spatialGrid)) {
             p.target.set(nx, 0, nz);
             break;
           }
         }
       } else {
-        toTarget.normalize();
+        _v0.divideScalar(dist);
         const moveSpd = p.reactTimer > 0 ? p.speed * 1.45 : p.speed;
-        const candX = p.pos.x + toTarget.x * moveSpd * dt;
-        const candZ = p.pos.z + toTarget.z * moveSpd * dt;
-        if (colliders.length > 0 && hitsCollider(candX, candZ, colliders, 0.48)) {
+        const candX = p.pos.x + _v0.x * moveSpd * dt;
+        const candZ = p.pos.z + _v0.z * moveSpd * dt;
+        if ((colliders.length > 0 || spatialGrid) && hitsCollider(candX, candZ, colliders, 0.48, spatialGrid)) {
           // Steer tangentially around walls/pillars instead of walking through
-          const altX = p.pos.x - toTarget.z * moveSpd * dt;
-          const altZ = p.pos.z + toTarget.x * moveSpd * dt;
-          if (!hitsCollider(altX, altZ, colliders, 0.48)) {
+          const altX = p.pos.x - _v0.z * moveSpd * dt;
+          const altZ = p.pos.z + _v0.x * moveSpd * dt;
+          if (!hitsCollider(altX, altZ, colliders, 0.48, spatialGrid)) {
             p.pos.set(altX, 0, altZ);
-            p.char.root.rotation.y = Math.atan2(toTarget.z, -toTarget.x);
+            p.char.root.rotation.y = Math.atan2(_v0.z, -_v0.x);
           } else {
             p.target.set((Math.random() - 0.5) * 86, 0, (Math.random() - 0.5) * 62);
           }
         } else {
           p.pos.set(candX, 0, candZ);
-          p.char.root.rotation.y = Math.atan2(-toTarget.x, -toTarget.z);
+          p.char.root.rotation.y = Math.atan2(-_v0.x, -_v0.z);
         }
         p.char.root.position.copy(p.pos);
         updateCharacterAnimation(p.char, p.reactTimer > 0 ? 'run' : 'walk', dt, undefined, false, p.expr);
@@ -659,8 +702,9 @@ export class CitySimulation {
     for (let i = this.deliveries.length - 1; i >= 0; i--) {
       const d = this.deliveries[i];
       const goal = d.state === 'arriving' ? d.target : d.exitPos;
-      const delta = goal.clone().sub(d.pos);
-      if (delta.length() < 0.7) {
+      _v0.copy(goal).sub(d.pos);
+      const len = _v0.length();
+      if (len < 0.7) {
         if (d.state === 'arriving') {
           updateCharacterAnimation(d.char, 'handover', dt);
           d.pauseTimer -= dt;
@@ -669,25 +713,59 @@ export class CitySimulation {
           }
         } else {
           this.scene.remove(d.char.root);
+          disposeObject3D(d.char.root);
           this.deliveries.splice(i, 1);
         }
       } else {
-        delta.normalize();
-        d.pos.addScaledVector(delta, 2.5 * dt);
+        _v0.divideScalar(len);
+        d.pos.addScaledVector(_v0, 2.5 * dt);
         d.char.root.position.copy(d.pos);
-        d.char.root.rotation.y = Math.atan2(-delta.x, -delta.z);
+        d.char.root.rotation.y = Math.atan2(-_v0.x, -_v0.z);
         updateCharacterAnimation(d.char, 'carry', dt);
       }
     }
 
-    // 3. Road traffic (yields to pedestrians AND animated red/yellow intersection traffic signals!)
-    for (const t of this.traffic) {
-      const distPlayer =
-        t.axis === 'ew'
-          ? Math.hypot(playerPos.x - t.posCoord, playerPos.z - t.laneCoord)
-          : Math.hypot(playerPos.x - t.laneCoord, playerPos.z - t.posCoord);
-      const redLight = shouldYieldSignal ? shouldYieldSignal(t.axis, t.posCoord, t.laneCoord, t.dir) : false;
-      const moveSpeed = distPlayer < 4.8 || redLight ? 0 : t.speed;
+    // 3. Road traffic (yields to pedestrians, traffic signals, parked cars, and ahead traffic!)
+    for (let ti = 0; ti < this.traffic.length; ti++) {
+      const t = this.traffic[ti];
+      const tx = t.axis === 'ew' ? t.posCoord : t.laneCoord;
+      const tz = t.axis === 'ew' ? t.laneCoord : t.posCoord;
+
+      const distPlayer = Math.hypot(playerPos.x - tx, playerPos.z - tz);
+      let blocked = distPlayer < 4.5;
+
+      if (!blocked && shouldYieldSignal && shouldYieldSignal(t.axis, t.posCoord, t.laneCoord, t.dir)) {
+        blocked = true;
+      }
+
+      if (!blocked) {
+        for (let oi = 0; oi < this.traffic.length; oi++) {
+          if (oi === ti) continue;
+          const o = this.traffic[oi];
+          if (o.axis !== t.axis || o.dir !== t.dir) continue;
+          if (Math.abs(o.laneCoord - t.laneCoord) > 1.6) continue;
+          const gap = (o.posCoord - t.posCoord) * t.dir;
+          if (gap > 0.2 && gap < t.halfLength + o.halfLength + 3.2) {
+            blocked = true;
+            break;
+          }
+        }
+      }
+
+      if (!blocked && parkedVehicles) {
+        for (const pv of parkedVehicles) {
+          const forwardDiff =
+            t.axis === 'ew' ? (pv.root.position.x - tx) * t.dir : (pv.root.position.z - tz) * t.dir;
+          const lateralDiff =
+            t.axis === 'ew' ? Math.abs(pv.root.position.z - tz) : Math.abs(pv.root.position.x - tx);
+          if (forwardDiff > -0.5 && forwardDiff < t.halfLength + 4.4 && lateralDiff < 2.25) {
+            blocked = true;
+            break;
+          }
+        }
+      }
+
+      const moveSpeed = blocked ? 0 : t.speed;
       t.posCoord += t.dir * moveSpeed * dt;
       if (t.posCoord > t.maxRange) t.posCoord = t.minRange;
       if (t.posCoord < t.minRange) t.posCoord = t.maxRange;
@@ -733,6 +811,7 @@ export class CitySimulation {
       const vis = shopVisuals.get(c.shopId);
       if (!shop || !vis) {
         this.scene.remove(c.char.root);
+        disposeObject3D(c.char.root);
         this.shopCustomers.splice(i, 1);
         continue;
       }
@@ -742,15 +821,16 @@ export class CitySimulation {
           c.waypointStage === 0
             ? vis.stations.doorEntryPos
             : vis.stations.queueSlots[Math.min(c.queueIndex, vis.stations.queueSlots.length - 1)];
-        const dir = wp.clone().sub(c.pos);
-        if (dir.length() < 0.45) {
+        _v0.copy(wp).sub(c.pos);
+        const wLen = _v0.length();
+        if (wLen < 0.45) {
           if (c.waypointStage === 0) {
             c.waypointStage = 1;
           } else {
             c.state = 'queuing';
             // Face the counter/player
-            const lookVec = vis.stations.counterPos.clone().sub(c.pos);
-            c.char.root.rotation.y = Math.atan2(-lookVec.x, -lookVec.z);
+            _v1.copy(vis.stations.counterPos).sub(c.pos);
+            c.char.root.rotation.y = Math.atan2(-_v1.x, -_v1.z);
 
             if (!c.spokenArrival) {
               c.spokenArrival = true;
@@ -766,10 +846,10 @@ export class CitySimulation {
             }
           }
         } else {
-          dir.normalize();
-          c.pos.addScaledVector(dir, 2.0 * dt);
+          _v0.divideScalar(wLen);
+          c.pos.addScaledVector(_v0, 2.0 * dt);
           c.char.root.position.copy(c.pos);
-          c.char.root.rotation.y = Math.atan2(-dir.x, -dir.z);
+          c.char.root.rotation.y = Math.atan2(-_v0.x, -_v0.z);
           updateCharacterAnimation(c.char, 'walk', dt);
         }
       } else if (c.state === 'queuing') {
@@ -780,18 +860,19 @@ export class CitySimulation {
         const mySlot = Math.max(0, queuingAtShop.indexOf(c));
         c.queueIndex = mySlot;
         const slotPos = vis.stations.queueSlots[Math.min(mySlot, vis.stations.queueSlots.length - 1)];
-        const shiftDir = slotPos.clone().sub(c.pos);
-        if (shiftDir.length() > 0.2) {
-          shiftDir.normalize();
-          c.pos.addScaledVector(shiftDir, 1.8 * dt);
+        _v0.copy(slotPos).sub(c.pos);
+        const sLen = _v0.length();
+        if (sLen > 0.2) {
+          _v0.divideScalar(sLen);
+          c.pos.addScaledVector(_v0, 1.8 * dt);
           c.char.root.position.copy(c.pos);
-          c.char.root.rotation.y = Math.atan2(-shiftDir.x, -shiftDir.z);
+          c.char.root.rotation.y = Math.atan2(-_v0.x, -_v0.z);
           updateCharacterAnimation(c.char, 'walk', dt);
         } else {
           // Look toward player if nearby, else counter
           const lookTarget = c.pos.distanceTo(playerPos) < 5.5 ? playerPos : vis.stations.counterPos;
-          const lVec = lookTarget.clone().sub(c.pos);
-          c.char.root.rotation.y = Math.atan2(-lVec.x, -lVec.z);
+          _v1.copy(lookTarget).sub(c.pos);
+          c.char.root.rotation.y = Math.atan2(-_v1.x, -_v1.z);
           if (c.reactTimer > 0 && c.reactAnim) {
             c.reactTimer -= dt;
             updateCharacterAnimation(c.char, c.reactAnim, dt, undefined, false, c.expr);
@@ -874,16 +955,17 @@ export class CitySimulation {
           c.state = 'leaving';
           continue;
         }
-        const toSeat = seat.pos.clone().sub(c.pos);
-        if (toSeat.length() > 0.3) {
-          toSeat.normalize();
-          c.pos.addScaledVector(toSeat, 1.9 * dt);
+        _v0.copy(seat.pos).sub(c.pos);
+        const sDist = _v0.length();
+        if (sDist > 0.3) {
+          _v0.divideScalar(sDist);
+          c.pos.addScaledVector(_v0, 1.9 * dt);
           c.char.root.position.copy(c.pos);
-          c.char.root.rotation.y = Math.atan2(-toSeat.x, -toSeat.z);
+          c.char.root.rotation.y = Math.atan2(-_v0.x, -_v0.z);
           updateCharacterAnimation(c.char, 'walk', dt, undefined, true, c.expr);
         } else {
-          const lookTbl = seat.lookAt.clone().sub(c.pos);
-          c.char.root.rotation.y = Math.atan2(-lookTbl.x, -lookTbl.z);
+          _v1.copy(seat.lookAt).sub(c.pos);
+          c.char.root.rotation.y = Math.atan2(-_v1.x, -_v1.z);
           updateCharacterAnimation(c.char, 'sit', dt, undefined, false, c.expr);
           c.eatTimer -= dt;
           if (c.eatTimer <= 0) {
@@ -902,19 +984,21 @@ export class CitySimulation {
         }
         // Leaving through door -> street
         const exitWp = c.waypointStage === 0 ? vis.stations.doorEntryPos : vis.stations.streetSpawnPos;
-        const dir = exitWp.clone().sub(c.pos);
-        if (dir.length() < 0.7) {
+        _v0.copy(exitWp).sub(c.pos);
+        const eLen = _v0.length();
+        if (eLen < 0.7) {
           if (c.waypointStage === 0) {
             c.waypointStage = 1;
           } else {
             this.scene.remove(c.char.root);
+            disposeObject3D(c.char.root);
             this.shopCustomers.splice(i, 1);
           }
         } else {
-          dir.normalize();
-          c.pos.addScaledVector(dir, 2.2 * dt);
+          _v0.divideScalar(eLen);
+          c.pos.addScaledVector(_v0, 2.2 * dt);
           c.char.root.position.copy(c.pos);
-          c.char.root.rotation.y = Math.atan2(-dir.x, -dir.z);
+          c.char.root.rotation.y = Math.atan2(-_v0.x, -_v0.z);
           updateCharacterAnimation(c.char, 'walk', dt, undefined, false, c.expr);
         }
       }

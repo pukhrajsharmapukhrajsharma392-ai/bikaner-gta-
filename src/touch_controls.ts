@@ -9,6 +9,7 @@ export interface TouchInputState {
   steerRight: boolean;
   throttle: boolean;
   brake: boolean;
+  handbrake: boolean;
 }
 
 export interface TouchControlCallbacks {
@@ -53,6 +54,7 @@ export class NativeTouchController {
     steerRight: false,
     throttle: false,
     brake: false,
+    handbrake: false,
   };
 
   constructor(private cb: TouchControlCallbacks) {
@@ -126,7 +128,9 @@ export class NativeTouchController {
         e.stopPropagation();
         if (this.joyPointerId !== null) return;
         this.joyPointerId = e.pointerId;
-        this.joyZone!.setPointerCapture(e.pointerId);
+        try {
+          this.joyZone!.setPointerCapture(e.pointerId);
+        } catch {}
         const rect = this.joyZone!.getBoundingClientRect();
         this.joyCenterX = rect.left + rect.width * 0.5;
         this.joyCenterY = rect.top + rect.height * 0.5;
@@ -153,23 +157,33 @@ export class NativeTouchController {
     const bindHoldBtn = (id: string, setter: (down: boolean) => void) => {
       const el = document.getElementById(id);
       if (!el) return;
+      const pointers = new Set<number>();
       el.addEventListener('pointerdown', (e) => {
         e.preventDefault();
         e.stopPropagation();
-        el.setPointerCapture(e.pointerId);
+        pointers.add(e.pointerId);
+        try {
+          el.setPointerCapture(e.pointerId);
+        } catch {}
         el.classList.add('pressed');
         setter(true);
       });
       const release = (e: PointerEvent) => {
         e.preventDefault();
-        el.classList.remove('pressed');
-        setter(false);
+        pointers.delete(e.pointerId);
+        if (pointers.size === 0) {
+          el.classList.remove('pressed');
+          setter(false);
+        }
       };
       el.addEventListener('pointerup', release);
       el.addEventListener('pointercancel', release);
-      el.addEventListener('lostpointercapture', () => {
-        el.classList.remove('pressed');
-        setter(false);
+      el.addEventListener('lostpointercapture', (e) => {
+        pointers.delete(e.pointerId);
+        if (pointers.size === 0) {
+          el.classList.remove('pressed');
+          setter(false);
+        }
       });
     };
 
@@ -228,6 +242,7 @@ export class NativeTouchController {
     bindHoldBtn('tc-steer-right', (d) => (this.state.steerRight = d));
     bindHoldBtn('tc-gas', (d) => (this.state.throttle = d));
     bindHoldBtn('tc-brake', (d) => (this.state.brake = d));
+    bindHoldBtn('tc-handbrake', (d) => (this.state.handbrake = d));
     bindTapBtn('tc-horn', () => this.cb.onHorn());
     bindTapBtn('tc-exit', () => this.cb.onExitVehicle());
 
@@ -249,6 +264,7 @@ export class NativeTouchController {
     this.state.steerRight = false;
     this.state.throttle = false;
     this.state.brake = false;
+    this.state.handbrake = false;
     if (this.mode !== 'play') {
       this.state.sprint = false;
       this.sprintBtn?.classList.remove('active-toggle');

@@ -2,6 +2,10 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import test from 'node:test';
+import type * as THREE from 'three';
+import { SpatialBoxGrid } from '../src/systems/spatial_grid';
+import { stepVehicleDynamics, VEHICLE_HULLS } from '../src/systems/vehicle_physics';
+import type { VehicleInstance } from '../src/world';
 import {
   BIKANER_GIS_LANDMARKS,
   BIKANER_GIS_ROADS,
@@ -292,5 +296,168 @@ test('Bikaner GIS projection, Soorsagar OSM polygon, locality names, and city GL
         'player.glb must not emit broken normalTexture'
       );
     }
+  }
+});
+
+function makeMockObj3D() {
+  return {
+    rotation: { x: 0, y: 0, z: 0, order: 'XYZ' },
+    position: {
+      x: 0,
+      y: 0,
+      z: 0,
+      set(x: number, y: number, z: number) {
+        this.x = x;
+        this.y = y;
+        this.z = z;
+      },
+    },
+  } as unknown as THREE.Group;
+}
+
+test('Vehicle dynamics: acceleration, progressive brake/reverse, handbrake, wall slide & non-sinking suspension', () => {
+  const wFront = makeMockObj3D();
+  const wRear = makeMockObj3D();
+  const root = makeMockObj3D();
+  const v: VehicleInstance = {
+    data: {
+      id: 'veh_fortuner',
+      name: 'Toyota Fortuner 4x4 Legender',
+      type: 'fortuner' as const,
+      price: 85000,
+      owned: true,
+      x: 0,
+      z: 0,
+      rotY: 0,
+      fuel: 100,
+      maxSpeed: 48,
+      accel: 29,
+      health: 100,
+    },
+    root,
+    wheels: [wFront, wRear],
+    frontWheels: [wFront],
+    steerPivot: null,
+    speed: 0,
+    steerAngle: 0,
+    wheelSpinSign: 1,
+  };
+
+  const openResolve = (nx: number, nz: number) => ({ x: nx, z: nz });
+  const clamp = (x: number, z: number, maxR = 1990) => {
+    const d = Math.hypot(x, z);
+    return d <= maxR ? { x, z, clamped: false } : { x: (x / d) * maxR, z: (z / d) * maxR, clamped: true };
+  };
+
+  // 1. Accelerate forward smoothly with left steer on an elevated 4.16m terrace
+  for (let i = 0; i < 40; i++) {
+    stepVehicleDynamics(v, 1, 0.7, false, 0.02, openResolve, clamp, { groundY: 4.16 });
+  }
+  assert.ok(v.speed > 12, `Expected Fortuner speed > 12 m/s, got ${v.speed}`);
+  assert.ok(v.root.position.y >= 4.14, `Vehicle sank below 4.16m groundY: ${v.root.position.y}`);
+  assert.ok(wFront.rotation.y > 0.1, 'Front wheel should visibly steer left');
+  assert.ok(wFront.rotation.x > 0, 'Wheels should roll forward along +Z');
+
+  // 2. Foot brake slows to zero before engaging reverse gear
+  let passedThroughBrake = false;
+  for (let i = 0; i < 60; i++) {
+    stepVehicleDynamics(v, -1, 0, false, 0.02, openResolve, clamp, { groundY: 4.16 });
+    if (v.speed >= 0 && v.speed < 2) passedThroughBrake = true;
+  }
+  assert.equal(passedThroughBrake, true);
+  assert.ok(v.speed < 0 && v.speed >= -VEHICLE_HULLS.fortuner.maxReverse, `Unexpected reverse speed: ${v.speed}`);
+
+  // 3. Handbrake stops forward motion cleanly instead of oscillating
+  v.speed = 18;
+  for (let i = 0; i < 120; i++) {
+    stepVehicleDynamics(v, 0, 0.5, false, 0.02, openResolve, clamp, { handbrake: true, groundY: 0 });
+  }
+  assert.equal(v.speed, 0);
+
+  // 4. Diagonal impact against wall slides tangentially and reports impact without pinball sign flip
+  v.speed = 14;
+  v.data.rotY = Math.PI * 0.25; // heading toward +X, +Z
+  v.root.position.set(8.5, 0, 0);
+  let impacts = 0;
+  const grid = new SpatialBoxGrid(16);
+  grid.rebuild([{ minX: 10, maxX: 14, minZ: -20, maxZ: 20 }]);
+  for (let i = 0; i < 25; i++) {
+    stepVehicleDynamics(
+      v,
+      1,
+      0,
+      false,
+      0.02,
+      (nx, nz, r, py) => grid.resolveCircle(nx, nz, r, py ?? 0),
+      clamp,
+      {
+        onImpact: () => {
+          impacts += 1;
+        },
+      }
+    );
+  }
+  assert.ok(impacts >= 1, 'Expected impact callback on high-speed wall hit');
+  assert.ok(v.speed >= 0, `Expected forward tangent slide, not negative bounce: ${v.speed}`);
+  assert.ok(v.root.position.x <= 10 - VEHICLE_HULLS.fortuner.radius + 0.05, 'Vehicle clipped inside wall AABB');
+});
+
+test('SpatialBoxGrid height filtering, Kote Gate lane clearance, save health clamp, and UI/GLB integrity', () => {
+  const grid = new SpatialBoxGrid(16);
+  grid.rebuild([
+    { minX: -6.3, maxX: -2.7, minZ: -2.1, maxZ: 2.1, minY: 0, maxY: 8 }, // Left Kote Gate pier
+    { minX: 2.7, maxX: 6.3, minZ: -2.1, maxZ: 2.1, minY: 0, maxY: 8 }, // Right Kote Gate pier
+    { minX: 50, maxX: 55, minZ: 50, maxZ: 55, minY: 4.0, maxY: 8.0 }, // Upper balcony collider
+    { minX: 26.6, maxX: 27.4, minZ: 24.6, maxZ: 25.4 }, // Moved plaza tree [27, 25]
+  ]);
+
+  // Central NS traffic lanes ±1.55 with 1.04m wide SUVs remain clear of both Kote Gate piers (±2.7)
+  const lanePos = grid.resolveCircle(1.55, 0, 1.04, 0);
+  assert.equal(lanePos.hit, false);
+  const laneNeg = grid.resolveCircle(-1.55, 0, 1.04, 0);
+  assert.equal(laneNeg.hit, false);
+
+  // Ground pedestrians ignore upper-floor balcony colliders (minY = 4.0 > 1.8)
+  assert.equal(grid.hitsPoint(52, 52, 0.5, 1.8), false);
+  assert.equal(grid.hitsPoint(-4.5, 0, 0.4, 1.8), true);
+
+  // Moved tree at [27, 25] leaves parked Fortuner (18.5, 28.5) completely unobstructed
+  const fortunerRes = grid.resolveCircle(18.5, 28.5, VEHICLE_HULLS.fortuner.radius, 0);
+  assert.equal(fortunerRes.hit, false);
+
+  // sanitizeSaveState clamps vehicle health and keeps valid damage state
+  const def = createDefaultSaveState();
+  const f = def.vehicles.find((vh) => vh.id === 'veh_fortuner')!;
+  f.health = 62;
+  const clean = sanitizeSaveState(def)!;
+  assert.equal(clean.vehicles.find((vh) => vh.id === 'veh_fortuner')!.health, 62);
+  (clean.vehicles[0] as { health?: number }).health = -999;
+  const reClean = sanitizeSaveState(clean)!;
+  assert.equal(reClean.vehicles[0].health, 0);
+
+  // Verify index.html has no duplicate #game-canvas block and has handbrake + touch pads
+  const html = readFileSync(resolve(process.cwd(), 'index.html'), 'utf8');
+  assert.equal(html.match(/#game-canvas\s*\{/g)?.length ?? 0, 1, 'Expected single deduplicated #game-canvas CSS rule');
+  for (const id of ['tc-joystick', 'tc-interact', 'tc-gas', 'tc-brake', 'tc-handbrake', 'tc-exit']) {
+    assert.equal(html.includes(`id="${id}"`), true, `Missing touch control button: ${id}`);
+  }
+
+  // Verify all 6 drivable vehicle GLBs parse cleanly with expected wheel pivots
+  for (const [rel, expectedWheel] of [
+    ['assets/models/scooter.glb', 'WheelFrontPivot'],
+    ['assets/models/auto_rickshaw.glb', 'WheelFrontPivot'],
+    ['assets/models/sedan.glb', 'WheelFLPivot'],
+    ['assets/models/vehicles/fortuner.glb', 'WheelFLPivot'],
+    ['assets/models/vehicles/thar_og.glb', 'WheelFLPivot'],
+    ['assets/models/vehicles/bolero_camper.glb', 'WheelFLPivot'],
+  ] as const) {
+    const raw = readFileSync(resolve(process.cwd(), rel));
+    const jsonLen = raw.readUInt32LE(12);
+    const gltf = JSON.parse(raw.subarray(20, 20 + jsonLen).toString('utf8')) as { nodes?: Array<{ name?: string }> };
+    assert.equal(
+      (gltf.nodes ?? []).some((n) => n.name === expectedWheel),
+      true,
+      `Missing wheel pivot ${expectedWheel} in ${rel}`
+    );
   }
 });

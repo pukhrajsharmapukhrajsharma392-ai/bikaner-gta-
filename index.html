@@ -75,12 +75,6 @@
       display: block;
       width: 100% !important;
       height: 100% !important;
-    }
-
-    #game-canvas {
-      display: block;
-      width: 100%;
-      height: 100%;
       touch-action: none;
     }
 
@@ -1330,9 +1324,10 @@
       .stat-label { width: 42px; font-size: 9.5px; }
       .stat-val { width: 26px; font-size: 9px; }
       #hud-bottom-center { left: 50%; transform: translateX(-50%); bottom: calc(154px + env(safe-area-inset-bottom)); max-width: 92vw; }
+      body.touch-ui-active #hud-left-col { max-height: calc(100dvh - 300px); }
       body.touch-ui-active #hud-bottom-left { bottom: calc(174px + env(safe-area-inset-bottom)); }
       body.touch-ui-active #hud-bottom-right { bottom: calc(174px + env(safe-area-inset-bottom)); }
-      body.touch-ui-active #hud-bottom-center { bottom: calc(336px + env(safe-area-inset-bottom)); }
+      body.touch-ui-active #hud-bottom-center { bottom: calc(268px + env(safe-area-inset-bottom)); }
     }
     @media (max-height: 780px) and (min-width: 681px) {
       #hud-left-col { max-height: calc(100dvh - 205px); }
@@ -1524,6 +1519,7 @@
         <div class="tc-right-pad">
           <div class="tc-util-row">
             <button type="button" class="tc-btn tc-mini" id="tc-horn">Horn</button>
+            <button type="button" class="tc-btn tc-mini" id="tc-handbrake">Drift</button>
             <button type="button" class="tc-btn tc-mini" id="tc-exit">Utro [E]</button>
           </div>
           <div class="tc-util-row">

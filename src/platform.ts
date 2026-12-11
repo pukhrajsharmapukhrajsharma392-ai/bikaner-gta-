@@ -592,6 +592,7 @@ export function sanitizeSaveState(raw: unknown): SaveState | null {
             z: keepSavedPos ? sanitizeFiniteClamp(sv.z, -1990, 1990, dv.z) : dv.z,
             rotY: keepSavedPos && Number.isFinite(sv.rotY) ? sv.rotY : dv.rotY,
             fuel: sanitizeFiniteClamp(sv.fuel, 0, 100, dv.fuel),
+            health: sv.health !== undefined ? sanitizeFiniteClamp(sv.health, 0, 100, 100) : 100,
             maxSpeed: dv.maxSpeed,
             accel: dv.accel,
           };

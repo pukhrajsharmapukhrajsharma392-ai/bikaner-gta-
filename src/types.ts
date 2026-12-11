@@ -262,6 +262,7 @@ export interface VehicleData {
   fuel: number;
   maxSpeed: number;
   accel: number;
+  health?: number;
 }
 
 export interface PendingSupplyOrder {

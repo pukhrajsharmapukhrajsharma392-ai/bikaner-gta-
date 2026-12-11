@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import RAPIER from '@dimforge/rapier3d-compat';
 import { ColliderBox } from '../world';
+import { SpatialBoxGrid } from './spatial_grid';
+export { SpatialBoxGrid } from './spatial_grid';
 
 export interface PhysicalDoor {
   id: string;
@@ -35,8 +37,10 @@ export class PhysicsSystem {
   private controller!: RAPIER.KinematicCharacterController;
   public doors: PhysicalDoor[] = [];
   public props: DynamicProp[] = [];
+  public spatialGrid = new SpatialBoxGrid(16);
   private ray = new RAPIER.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 1 });
   private cameraRayExclude = new Set<number>();
+  private camDirTmp = new THREE.Vector3();
 
   public async init(startX: number, startY: number, startZ: number): Promise<void> {
     await RAPIER.init();
@@ -82,6 +86,7 @@ export class PhysicsSystem {
   }
 
   public registerStaticBoxColliders(boxes: ColliderBox[]): void {
+    this.spatialGrid.rebuild(boxes);
     if (!this.ready) return;
     for (const b of boxes) {
       const cx = (b.minX + b.maxX) * 0.5;
@@ -303,12 +308,12 @@ export class PhysicsSystem {
   }
 
   public castCameraDistance(pivot: THREE.Vector3, desiredCamPos: THREE.Vector3): number {
-    const dir = desiredCamPos.clone().sub(pivot);
-    const maxDist = dir.length();
+    this.camDirTmp.copy(desiredCamPos).sub(pivot);
+    const maxDist = this.camDirTmp.length();
     if (!this.ready || maxDist < 0.2) return maxDist;
-    dir.normalize();
+    this.camDirTmp.divideScalar(maxDist);
     this.ray.origin = { x: pivot.x, y: pivot.y, z: pivot.z };
-    this.ray.dir = { x: dir.x, y: dir.y, z: dir.z };
+    this.ray.dir = { x: this.camDirTmp.x, y: this.camDirTmp.y, z: this.camDirTmp.z };
     const hit = this.world.castRay(
       this.ray,
       maxDist,
@@ -319,8 +324,8 @@ export class PhysicsSystem {
       undefined,
       (col: RAPIER.Collider) => !this.cameraRayExclude.has(col.handle)
     );
-    if (hit && hit.timeOfImpact > 0.35) {
-      return Math.max(1.1, hit.timeOfImpact - 0.25);
+    if (hit && hit.timeOfImpact > 0.14) {
+      return Math.max(0.32, hit.timeOfImpact - 0.22);
     }
     return maxDist;
   }

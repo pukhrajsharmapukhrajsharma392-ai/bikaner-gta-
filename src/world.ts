@@ -72,9 +72,11 @@ export interface VehicleInstance {
   data: VehicleData;
   root: THREE.Group;
   wheels: THREE.Object3D[];
+  frontWheels?: THREE.Object3D[];
   steerPivot: THREE.Object3D | null;
   speed: number;
   steerAngle: number;
+  wheelSpinSign?: number;
 }
 
 export interface WorldRefs {
@@ -249,7 +251,13 @@ function addBoxCollider(
 }
 
 async function loadGlbSafe(url: string): Promise<THREE.Group> {
-  const g = await gltfLoader.loadAsync(url);
+  let g;
+  try {
+    g = await gltfLoader.loadAsync(url);
+  } catch (err) {
+    // Retry once on transient load glitch before surfacing error
+    g = await gltfLoader.loadAsync(url);
+  }
   const root = g.scene;
   const b = new THREE.Box3().setFromObject(root);
   if (Number.isFinite(b.min.y)) root.position.y -= b.min.y;
@@ -260,6 +268,23 @@ async function loadGlbSafe(url: string): Promise<THREE.Group> {
     }
   });
   return root;
+}
+
+export function disposeObject3D(root: THREE.Object3D): void {
+  root.traverse((o: THREE.Object3D) => {
+    const mesh = o as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    mesh.geometry?.dispose();
+    const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    for (const m of mats) {
+      if (!m) continue;
+      const std = m as THREE.MeshStandardMaterial;
+      std.map?.dispose();
+      std.normalMap?.dispose();
+      std.roughnessMap?.dispose();
+      m.dispose();
+    }
+  });
 }
 
 function createMarigoldGarland(width: number, sag = 0.24, count = 11): THREE.Group {
@@ -2089,9 +2114,12 @@ export async function buildBikanerWorld(
     akharaGroup.add(club);
   }
   scene.add(akharaGroup);
+  physics?.registerShopPlatform(14, -14, 4.8, 4.8, 0.28, 0);
+  addBoxCollider(colliders, 14, -14 - 2.45, 3.2, 0.45);
+  addBoxCollider(colliders, 14 - 2.15, -14 - 2.1, 0.75, 0.75);
   const exercisePos = new THREE.Vector3(14, 0, -14);
 
-  // 11. Vehicles (with contact shadows + headlight/taillight emissives + IBL paint)
+  // 11. Vehicles (with contact shadows + unified +Z forward orientation + front-wheel steering)
   const modelForType: Record<VehicleType, THREE.Group> = {
     scooter: scooterTpl,
     auto: autoTpl,
@@ -2101,8 +2129,8 @@ export async function buildBikanerWorld(
     camper: camperTpl,
   };
   for (const v of save.vehicles) {
-    const vMesh = modelForType[v.type].clone(true);
-    vMesh.traverse((o: THREE.Object3D) => {
+    const vInner = modelForType[v.type].clone(true);
+    vInner.traverse((o: THREE.Object3D) => {
       if ((o as THREE.Mesh).isMesh) {
         const m = o as THREE.Mesh;
         if (m.material instanceof THREE.MeshStandardMaterial) {
@@ -2110,7 +2138,15 @@ export async function buildBikanerWorld(
         }
       }
     });
-    tuneHeroModelMaterials(vMesh, env);
+    tuneHeroModelMaterials(vInner, env);
+
+    const isLegacyNegZ = v.type === 'scooter' || v.type === 'auto' || v.type === 'sedan';
+    if (isLegacyNegZ) {
+      vInner.rotation.y = Math.PI;
+    }
+
+    const vRoot = new THREE.Group();
+    vRoot.add(vInner);
     const shadowSize =
       v.type === 'fortuner' || v.type === 'camper'
         ? [2.35, 4.9]
@@ -2121,25 +2157,33 @@ export async function buildBikanerWorld(
         : v.type === 'auto'
         ? [1.7, 2.8]
         : [0.95, 1.85];
-    vMesh.add(createContactShadow(shadowSize[0], shadowSize[1], 0.55));
-    vMesh.position.set(v.x, 0, v.z);
-    vMesh.rotation.y = v.rotY;
-    scene.add(vMesh);
+    vRoot.add(createContactShadow(shadowSize[0], shadowSize[1], 0.55));
+    vRoot.position.set(v.x, 0, v.z);
+    vRoot.rotation.y = v.rotY;
+    scene.add(vRoot);
 
     const wheels: THREE.Object3D[] = [];
+    const frontWheels: THREE.Object3D[] = [];
     let steerPivot: THREE.Object3D | null = null;
-    vMesh.traverse((o: THREE.Object3D) => {
-      if (o.name.includes('Wheel') && o.name.includes('Pivot')) wheels.push(o);
+    vInner.traverse((o: THREE.Object3D) => {
+      if (o.name.includes('Wheel') && o.name.includes('Pivot')) {
+        wheels.push(o);
+        if (v.type !== 'scooter' && /^Wheel(Front|FL|FR)Pivot$/.test(o.name)) {
+          frontWheels.push(o);
+        }
+      }
       if (o.name === 'SteerPivot') steerPivot = o;
     });
 
     vehicleInstances.set(v.id, {
       data: v,
-      root: vMesh,
+      root: vRoot,
       wheels,
+      frontWheels,
       steerPivot,
       speed: 0,
       steerAngle: 0,
+      wheelSpinSign: isLegacyNegZ ? -1 : 1,
     });
   }
 
@@ -2191,6 +2235,7 @@ export async function buildBikanerWorld(
     env.registerNightLight(pl, bulb, 18);
 
     scene.add(lamp);
+    addBoxCollider(colliders, x, z, 0.52, 0.52);
   };
 
   for (const [lx, lz] of [
@@ -2260,7 +2305,7 @@ export async function buildBikanerWorld(
   };
   for (const [idx, [tx, tz]] of [
     [-16, 26],
-    [18, 28],
+    [27, 25],
     [-34, -28],
     [35, 30],
     [-65, 22],
@@ -2383,6 +2428,7 @@ export async function buildBikanerWorld(
     const arm = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.08, 0.08), utilPoleMat);
     arm.position.set(ux, 6.55, uz);
     utilityGroup.add(pole, arm);
+    addBoxCollider(colliders, ux, uz, 0.44, 0.44);
   }
   const addWireSpan = (ax: number, az: number, bx: number, bz: number) => {
     for (const off of [-0.38, 0.38]) {
@@ -2441,41 +2487,73 @@ export async function buildBikanerWorld(
   };
 }
 
+const kitchenVisualCache = new WeakMap<ShopVisuals, { trayKey: string; kadhaiKey: string }>();
+
+function clearAndDisposeGroup(group: THREE.Group): void {
+  while (group.children.length > 0) {
+    const child = group.children[0];
+    group.remove(child);
+    disposeObject3D(child);
+  }
+}
+
 export function syncShopKitchenVisuals(
   shop: ShopData,
   vis: ShopVisuals,
   kadhaiSlots: CookingSlot[],
   teaSlot: CookingSlot | null
 ): void {
+  let cache = kitchenVisualCache.get(vis);
+  if (!cache) {
+    cache = { trayKey: '__init__', kadhaiKey: '__init__' };
+    kitchenVisualCache.set(vis, cache);
+  }
+
   // 1. Dirty spots visibility based on cleanliness
   vis.dirtySpotsGroup.visible = shop.upgrades.cleanliness < 78;
 
-  // 2. Tray items on counter
-  vis.trayFoodGroup.clear();
-  const trayBase = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.32, 0.28, 0.03, 18),
-    new THREE.MeshStandardMaterial({ color: 0xc4ced6, metalness: 0.78, roughness: 0.22 })
-  );
-  vis.trayFoodGroup.add(trayBase);
+  // 2. Tray items on counter (rebuild only when contents change to avoid per-frame GPU leak)
   const count = Math.min(8, shop.trayItems.length);
+  let trayKey = String(count);
   for (let i = 0; i < count; i++) {
     const it: PreparedItem = shop.trayItems[i];
-    const m = createSnackMesh(it.snack, it.burnt, it.overcooked);
-    const ang = (i / Math.max(1, count)) * Math.PI * 2;
-    const r = count === 1 ? 0 : 0.14;
-    m.position.set(Math.cos(ang) * r, 0.025, Math.sin(ang) * r);
-    vis.trayFoodGroup.add(m);
+    trayKey += `|${it.snack}:${it.burnt ? 1 : it.overcooked ? 2 : 0}`;
+  }
+  if (trayKey !== cache.trayKey) {
+    cache.trayKey = trayKey;
+    clearAndDisposeGroup(vis.trayFoodGroup);
+    const trayBase = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.32, 0.28, 0.03, 18),
+      new THREE.MeshStandardMaterial({ color: 0xc4ced6, metalness: 0.78, roughness: 0.22 })
+    );
+    vis.trayFoodGroup.add(trayBase);
+    for (let i = 0; i < count; i++) {
+      const it: PreparedItem = shop.trayItems[i];
+      const m = createSnackMesh(it.snack, it.burnt, it.overcooked);
+      const ang = (i / Math.max(1, count)) * Math.PI * 2;
+      const r = count === 1 ? 0 : 0.14;
+      m.position.set(Math.cos(ang) * r, 0.025, Math.sin(ang) * r);
+      vis.trayFoodGroup.add(m);
+    }
   }
 
-  // 3. Kadhai frying items + oil sizzle glow + warm hearth light
-  vis.kadhaiFoodGroup.clear();
+  // 3. Kadhai frying items (rebuild only when slots change) + oil sizzle glow + warm hearth light
+  let kadhaiKey = String(kadhaiSlots.length);
   for (let i = 0; i < kadhaiSlots.length; i++) {
     const slot = kadhaiSlots[i];
-    const m = createSnackMesh(slot.snack, slot.state === 'burnt', slot.state === 'overcooked');
-    const ang = (i / Math.max(1, kadhaiSlots.length)) * Math.PI * 2;
-    const r = kadhaiSlots.length === 1 ? 0 : 0.14;
-    m.position.set(Math.cos(ang) * r, 0, Math.sin(ang) * r);
-    vis.kadhaiFoodGroup.add(m);
+    kadhaiKey += `|${slot.snack}:${slot.state}`;
+  }
+  if (kadhaiKey !== cache.kadhaiKey) {
+    cache.kadhaiKey = kadhaiKey;
+    clearAndDisposeGroup(vis.kadhaiFoodGroup);
+    for (let i = 0; i < kadhaiSlots.length; i++) {
+      const slot = kadhaiSlots[i];
+      const m = createSnackMesh(slot.snack, slot.state === 'burnt', slot.state === 'overcooked');
+      const ang = (i / Math.max(1, kadhaiSlots.length)) * Math.PI * 2;
+      const r = kadhaiSlots.length === 1 ? 0 : 0.14;
+      m.position.set(Math.cos(ang) * r, 0, Math.sin(ang) * r);
+      vis.kadhaiFoodGroup.add(m);
+    }
   }
   const hasBurnt = kadhaiSlots.some((s) => s.state === 'burnt');
   vis.oilGlowMat.color.setHex(hasBurnt ? 0x3b2416 : 0xde8e1f);

@@ -40,7 +40,9 @@ export interface MenuHostCallbacks {
   onBuyShopFromMenu: (shopId: string) => void;
   onOpenShopLaptop: (shopId: string) => void;
   onBuyVehicleFromMenu: (vehicleId: string) => void;
+  onTestDriveVehicle?: (vehicleId: string) => void;
   onRefuelVehicle: (vehicleId: string) => void;
+  onRepairVehicle?: (vehicleId: string) => void;
   onOpenSubMenu: (
     which:
       | 'pause'
@@ -119,7 +121,7 @@ export function renderPauseMenu(host: MenuHostCallbacks): void {
       <button class="btn-sec sim-pause-tile" id="pm-prof">👤 Profile & Sehat [P]<span>Level, Saakh & 7 stats</span></button>
       <button class="btn-sec sim-pause-tile" id="pm-biz">🏦 Bank & Vyapar<span>Rokda, bank & competitors</span></button>
       <button class="btn-sec sim-pause-tile" id="pm-shops">🏪 Dukaan Management<span>Dukaan status & kharidari</span></button>
-      <button class="btn-sec sim-pause-tile" id="pm-veh">🛵 Vehicle Selection<span>Scooter, Auto & Sedan</span></button>
+      <button class="btn-sec sim-pause-tile" id="pm-veh">🛵 Vehicle Selection<span>Scooter, Auto, Thar, Fortuner & Camper</span></button>
       <button class="btn-sec sim-pause-tile" id="pm-daily">📊 Daily Hisaab Report<span>Kamai, kharcha & history</span></button>
       <button class="btn-sec sim-pause-tile" id="pm-settings">⚙️ Settings & Graphics<span>Low/Medium/High/Ultra</span></button>
       <button class="btn-sec sim-pause-tile" id="pm-save">💾 Save / Load<span>Backup & reset</span></button>
@@ -575,22 +577,28 @@ export function renderVehicleMenu(host: MenuHostCallbacks): void {
   const s = host.getSave();
   const rows = s.vehicles
     .map(
-      (v) => `
+      (v) => {
+        const hp = Math.round(v.health ?? 100);
+        const canTest = Boolean(host.onTestDriveVehicle) && (v.owned || v.type === 'fortuner' || v.type === 'thar' || v.type === 'camper');
+        return `
       <div class="sim-box-card">
         <div class="sim-box-head">
           <div><strong>${esc(v.name)}</strong> <span class="sim-tag">${v.owned ? 'Malik' : `₹${toMarwariDigits(v.price)}`}</span></div>
-          <div>Fuel: ${toMarwariDigits(Math.round(v.fuel))}% • Top Speed: ${toMarwariDigits(Math.round(v.maxSpeed * 3.6))} km/h</div>
+          <div>Fuel: ${toMarwariDigits(Math.round(v.fuel))}% • Halat: ${toMarwariDigits(hp)}% • Top Speed: ${toMarwariDigits(Math.round(v.maxSpeed * 3.6))} km/h</div>
         </div>
         <div class="sim-card-acts">
           <button class="btn-sec small-btn" data-v-nav="${v.id}">GPS Rasta Dikhao</button>
+          ${canTest ? `<button class="btn-pri small-btn" data-v-test="${v.id}">${v.owned ? 'Chalaao' : 'Test Drive'}</button>` : ''}
           ${v.fuel < 99 && v.owned ? `<button class="btn-sec small-btn" data-v-fuel="${v.id}">Tank Full Karo (₹${REFUEL_COST})</button>` : ''}
+          ${hp < 98 && host.onRepairVehicle ? `<button class="btn-sec small-btn" data-v-rep="${v.id}">Repair (₹250)</button>` : ''}
           ${!v.owned ? `<button class="btn-pri small-btn" data-v-buy="${v.id}" ${s.stats.money < v.price ? 'disabled' : ''}>Kharido ₹${toMarwariDigits(v.price)}</button>` : ''}
         </div>
-      </div>`
+      </div>`;
+      }
     )
     .join('');
 
-  host.openModal(menuShell('VEHICLE SELECTION', 'Sawari mein baithne ke liye [E] dabao aur horn ke liye [H]', `<div class="sim-quest-list">${rows}</div>`));
+  host.openModal(menuShell('VEHICLE SELECTION', 'Sawari mein baithne ke liye [E], horn [H], drift [Space], unstuck [R]', `<div class="sim-quest-list">${rows}</div>`));
   wireShellNav(host);
   document.querySelectorAll('[data-v-nav]').forEach((b) =>
     b.addEventListener('click', () => {
@@ -599,6 +607,13 @@ export function renderVehicleMenu(host: MenuHostCallbacks): void {
         host.onNavigateTo(v.name, v.x, v.z);
         host.closeModal();
       }
+    })
+  );
+  document.querySelectorAll('[data-v-test]').forEach((b) =>
+    b.addEventListener('click', () => {
+      const id = (b as HTMLElement).dataset.vTest!;
+      host.closeModal();
+      host.onTestDriveVehicle?.(id);
     })
   );
   document.querySelectorAll('[data-v-buy]').forEach((b) =>
@@ -610,6 +625,12 @@ export function renderVehicleMenu(host: MenuHostCallbacks): void {
   document.querySelectorAll('[data-v-fuel]').forEach((b) =>
     b.addEventListener('click', () => {
       host.onRefuelVehicle((b as HTMLElement).dataset.vFuel!);
+      renderVehicleMenu(host);
+    })
+  );
+  document.querySelectorAll('[data-v-rep]').forEach((b) =>
+    b.addEventListener('click', () => {
+      host.onRepairVehicle?.((b as HTMLElement).dataset.vRep!);
       renderVehicleMenu(host);
     })
   );

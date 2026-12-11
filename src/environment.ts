@@ -90,6 +90,13 @@ export class EnvironmentSystem {
   private elapsed = 0;
   private tmpColorA = new THREE.Color();
   private tmpColorB = new THREE.Color();
+  private tmpSunOffset = new THREE.Vector3();
+  private tmpTopCol = new THREE.Color();
+  private tmpHorCol = new THREE.Color();
+  private tmpSunCol = new THREE.Color();
+  private tmpHemiSky = new THREE.Color();
+  private tmpHemiGnd = new THREE.Color();
+  private tmpWeatherTint = new THREE.Color();
   private tmpSunDir = new THREE.Vector3(0.4, 0.7, 0.5).normalize();
   public readonly roadPuddleUniforms: RoadPuddleUniforms = {
     uRainWetness: { value: 0 },
@@ -455,7 +462,7 @@ export class EnvironmentSystem {
     const sunElev = isDay ? Math.sin(Math.max(0.06, Math.min(Math.PI - 0.06, dayPhase))) : -0.25;
     const sunAz = (hour / 24) * Math.PI * 2 - Math.PI * 0.5;
 
-    const sunOffset = new THREE.Vector3(
+    this.tmpSunOffset.set(
       Math.cos(sunAz) * 52,
       Math.max(9, sunElev * 62),
       Math.sin(sunAz) * 52
@@ -472,9 +479,9 @@ export class EnvironmentSystem {
     const snapStep = (desiredFrustum * 2) / 1024;
     const snapX = Math.round(playerPos.x / snapStep) * snapStep;
     const snapZ = Math.round(playerPos.z / snapStep) * snapStep;
-    this.sunLight.position.set(snapX + sunOffset.x, sunOffset.y, snapZ + sunOffset.z);
+    this.sunLight.position.set(snapX + this.tmpSunOffset.x, this.tmpSunOffset.y, snapZ + this.tmpSunOffset.z);
     this.sunLight.target.position.set(snapX, 0, snapZ);
-    this.fillLight.position.set(playerPos.x - sunOffset.x * 0.6, 22, playerPos.z - sunOffset.z * 0.6);
+    this.fillLight.position.set(playerPos.x - this.tmpSunOffset.x * 0.6, 22, playerPos.z - this.tmpSunOffset.z * 0.6);
     this.skyMesh.position.copy(playerPos);
 
     this.tmpSunDir.set(
@@ -484,11 +491,11 @@ export class EnvironmentSystem {
     ).normalize();
 
     const { k0, k1, t } = this.sampleKeyframes(hour);
-    const topCol = this.tmpColorA.setHex(k0.top).lerp(this.tmpColorB.setHex(k1.top), t).clone();
-    const horCol = new THREE.Color(k0.hor).lerp(new THREE.Color(k1.hor), t);
-    const sunCol = new THREE.Color(k0.sun).lerp(new THREE.Color(k1.sun), t);
-    const hemiSkyCol = new THREE.Color(k0.hemiSky).lerp(new THREE.Color(k1.hemiSky), t);
-    const hemiGndCol = new THREE.Color(k0.hemiGround).lerp(new THREE.Color(k1.hemiGround), t);
+    const topCol = this.tmpTopCol.setHex(k0.top).lerp(this.tmpColorB.setHex(k1.top), t);
+    const horCol = this.tmpHorCol.setHex(k0.hor).lerp(this.tmpColorB.setHex(k1.hor), t);
+    const sunCol = this.tmpSunCol.setHex(k0.sun).lerp(this.tmpColorB.setHex(k1.sun), t);
+    const hemiSkyCol = this.tmpHemiSky.setHex(k0.hemiSky).lerp(this.tmpColorB.setHex(k1.hemiSky), t);
+    const hemiGndCol = this.tmpHemiGnd.setHex(k0.hemiGround).lerp(this.tmpColorB.setHex(k1.hemiGround), t);
 
     let sunIntensity = THREE.MathUtils.lerp(k0.sunInt, k1.sunInt, t);
     const hemiIntensity = THREE.MathUtils.lerp(k0.hemiInt, k1.hemiInt, t);
@@ -498,22 +505,22 @@ export class EnvironmentSystem {
     let cloudDensity = 0.34;
 
     if (weather === 'cloudy') {
-      topCol.lerp(new THREE.Color(0x7b8590), 0.56);
-      horCol.lerp(new THREE.Color(0xb6bcc2), 0.56);
+      topCol.lerp(this.tmpWeatherTint.setHex(0x7b8590), 0.56);
+      horCol.lerp(this.tmpWeatherTint.setHex(0xb6bcc2), 0.56);
       sunIntensity *= 0.64;
       fogDens += 0.0018;
       cloudDensity = 0.78;
       starAmt *= 0.25;
     } else if (weather === 'dusty') {
-      topCol.lerp(new THREE.Color(0xc89a64), 0.66);
-      horCol.lerp(new THREE.Color(0xdfb37b), 0.72);
+      topCol.lerp(this.tmpWeatherTint.setHex(0xc89a64), 0.66);
+      horCol.lerp(this.tmpWeatherTint.setHex(0xdfb37b), 0.72);
       sunIntensity *= 0.78;
       fogDens = 0.0098;
       cloudDensity = 0.52;
       starAmt *= 0.2;
     } else if (weather === 'rain') {
-      topCol.lerp(new THREE.Color(0x465461), 0.72);
-      horCol.lerp(new THREE.Color(0x7c8892), 0.72);
+      topCol.lerp(this.tmpWeatherTint.setHex(0x465461), 0.72);
+      horCol.lerp(this.tmpWeatherTint.setHex(0x7c8892), 0.72);
       sunIntensity *= 0.52;
       fogDens = 0.0076;
       cloudDensity = 0.94;

@@ -10,7 +10,7 @@ import {
   probeWebGPUBackend,
   WebGPUProbeReport,
 } from './systems/bikaner_renderer';
-import { stepVehicleDynamics } from './systems/vehicle_physics';
+import { stepVehicleDynamics, VEHICLE_HULLS } from './systems/vehicle_physics';
 import {
   applyCharacterAppearance,
   ArticulatedCharacter,
@@ -146,6 +146,21 @@ class BikaneriDhandhaGame {
   private cinematicFocus: { pos: THREE.Vector3; lookAt: THREE.Vector3; timer: number } | null = null;
   private hornAlertPos: THREE.Vector3 | null = null;
   private hornAlertTimer = 0;
+  private coyoteTimer = 0;
+
+  // Pooled per-frame movement & camera scratch vectors (prevents GC churn)
+  private _moveFwd = new THREE.Vector3();
+  private _moveRight = new THREE.Vector3();
+  private _moveDir = new THREE.Vector3();
+  private _moveDelta = new THREE.Vector3();
+  private _camRawTarget = new THREE.Vector3();
+  private _camTpIdeal = new THREE.Vector3();
+  private _camTpDir = new THREE.Vector3();
+  private _camTpPos = new THREE.Vector3();
+  private _camFpPos = new THREE.Vector3();
+  private _camFpLook = new THREE.Vector3();
+  private _camOutPos = new THREE.Vector3();
+  private _camOutLook = new THREE.Vector3();
 
   // V2.0 Physical Shop & Kitchen Runtime State
   private carried: CarriedItem | null = null;
@@ -265,13 +280,16 @@ class BikaneriDhandhaGame {
     this.scene.add(this.navBeacon);
 
     const onResize = () => {
-      const w = window.innerWidth;
-      const h = window.innerHeight;
+      const w = Math.max(1, window.innerWidth);
+      const h = Math.max(1, window.innerHeight);
       this.camera.aspect = w / h;
       this.camera.updateProjectionMatrix();
+      applyGraphicsToRenderer(this.save.graphicsSettings, this.renderer, this.camera, this.env.sunLight);
       this.renderer.setSize(w, h);
+      this.composer.setPixelRatio(this.renderer.getPixelRatio());
       this.composer.setSize(w, h);
       bloomPass.resolution.set(w, h);
+      this.cinematicPass?.uniforms?.uResolution?.value?.set(w, h);
     };
     window.addEventListener('resize', onResize);
 
@@ -388,6 +406,7 @@ class BikaneriDhandhaGame {
       onBuyVehicle: (id) => this.handleBuyVehicle(id),
       onTestDriveVehicle: (id) => this.handleTestDriveVehicle(id),
       onRefuelVehicle: (id) => this.handleRefuelVehicle(id),
+      onRepairVehicle: (id) => this.handleRepairVehicle(id),
       onSetNavTarget: (lbl, x, z) => {
         this.save.navTarget = { label: lbl, x, z };
         this.ui.showToast(`Manzil Tay: ${lbl}`);
@@ -524,7 +543,7 @@ class BikaneriDhandhaGame {
     this.touchCtrl?.setDeviceOverride(settings.touchMode);
     this.usePostProcessing = settings.effects || settings.antialiasing !== 'off';
     if (this.renderer && this.camera && this.env) {
-      applyGraphicsToRenderer(settings, this.renderer, this.camera, this.env.sunLight);
+      applyGraphicsToRenderer(settings, this.renderer, this.camera, this.env.sunLight, this.scene);
       this.env.syncFarPlane(this.camera.far);
       if (this.renderTarget) {
         const wantSamples =
@@ -542,6 +561,10 @@ class BikaneriDhandhaGame {
         this.composer.setPixelRatio(this.renderer.getPixelRatio());
         this.composer.setSize(window.innerWidth, window.innerHeight);
       }
+      this.cinematicPass?.uniforms?.uResolution?.value?.set(
+        Math.max(1, window.innerWidth),
+        Math.max(1, window.innerHeight)
+      );
     }
     if (this.bloomPass) {
       this.bloomPass.enabled = settings.effects;
@@ -733,7 +756,7 @@ class BikaneriDhandhaGame {
         this.handleDiscardCarried();
         return;
       }
-      if (e.code === 'KeyM' && !this.activeVehicle) {
+      if (e.code === 'KeyM') {
         this.audio.playSfx('click');
         if (this.ui.isModalOpen) this.ui.closeModal();
         else this.ui.openFullMapModal(this.save);
@@ -743,6 +766,10 @@ class BikaneriDhandhaGame {
         this.audio.playSfx('horn', 0.65);
         this.hornAlertPos = this.playerPos.clone();
         this.hornAlertTimer = 0.6;
+        return;
+      }
+      if (e.code === 'KeyR' && this.activeVehicle && !this.ui.isModalOpen) {
+        this.unstuckActiveVehicle();
         return;
       }
       if (e.code === 'KeyE' && !this.ui.isModalOpen) {
@@ -757,8 +784,15 @@ class BikaneriDhandhaGame {
     window.addEventListener('keyup', (e) => {
       this.keys.delete(e.code);
     });
-    window.addEventListener('blur', () => {
+    const clearHeldInputs = () => {
       this.keys.clear();
+      this.touchCtrl?.resetAllInputs();
+      this.draggingLook = false;
+      this.activeLookPointerId = null;
+    };
+    window.addEventListener('blur', clearHeldInputs);
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) clearHeldInputs();
     });
 
     canvas.addEventListener('pointerdown', (e) => {
@@ -939,7 +973,6 @@ class BikaneriDhandhaGame {
         }
       }
     }
-    this.activeShopCache = this.findActiveShopNearPlayer();
 
     // Sync kitchen 3D visuals & steam/frying VFX for active cooking slots
     const steamEmitters: Array<{ pos: THREE.Vector3; isBurnt: boolean }> = [];
@@ -1083,7 +1116,9 @@ class BikaneriDhandhaGame {
       this.world.colliders,
       this.hornAlertPos,
       (axis, posCoord, laneCoord, dir) =>
-        this.world.bikanerGis.shouldYieldAtIntersection(axis, posCoord, laneCoord, dir, nowSec)
+        this.world.bikanerGis.shouldYieldAtIntersection(axis, posCoord, laneCoord, dir, nowSec),
+      this.physics.spatialGrid,
+      this.world.vehicleInstances.values()
     );
 
     this.checkChapterProgress();
@@ -1283,23 +1318,23 @@ class BikaneriDhandhaGame {
       this.save.stats.stamina = Math.min(100, this.save.stats.stamina + dt * 11);
     }
 
-    const forward = new THREE.Vector3(-Math.sin(this.camYaw), 0, -Math.cos(this.camYaw));
-    const right = new THREE.Vector3(Math.cos(this.camYaw), 0, -Math.sin(this.camYaw));
-    const moveDir = new THREE.Vector3().addScaledVector(forward, f).addScaledVector(right, r);
+    this._moveFwd.set(-Math.sin(this.camYaw), 0, -Math.cos(this.camYaw));
+    this._moveRight.set(Math.cos(this.camYaw), 0, -Math.sin(this.camYaw));
+    this._moveDir.set(0, 0, 0).addScaledVector(this._moveFwd, f).addScaledVector(this._moveRight, r);
 
     let dxMove = 0;
     let dzMove = 0;
-    if (moveDir.lengthSq() > 0.001) {
-      moveDir.normalize();
+    if (this._moveDir.lengthSq() > 0.001) {
+      this._moveDir.normalize();
       const strBonus = 1 + (this.save.stats.strength - 50) * 0.003;
       const carrySlow = 1 - weightFactor * 0.28;
       const fatigueSlow = this.save.stats.thirst < 12 || this.save.stats.energy < 12 ? 0.85 : 1;
       const spd = (sprinting ? 8.2 : 4.6) * inputMag * strBonus * carrySlow * fatigueSlow;
-      dxMove = moveDir.x * spd * dt;
-      dzMove = moveDir.z * spd * dt;
+      dxMove = this._moveDir.x * spd * dt;
+      dzMove = this._moveDir.z * spd * dt;
 
       if (this.save.cameraMode === 'third') {
-        const targetRot = Math.atan2(-moveDir.x, -moveDir.z);
+        const targetRot = Math.atan2(-this._moveDir.x, -this._moveDir.z);
         let diff = targetRot - this.playerChar.root.rotation.y;
         while (diff > Math.PI) diff -= Math.PI * 2;
         while (diff < -Math.PI) diff += Math.PI * 2;
@@ -1321,50 +1356,64 @@ class BikaneriDhandhaGame {
       Math.min(1, dt * 10)
     );
 
+    if (this.onGround) {
+      this.coyoteTimer = 0.12;
+    } else {
+      this.coyoteTimer = Math.max(0, this.coyoteTimer - dt);
+    }
+
     const jumpPressed = this.keys.has('Space') || Boolean(this.touchCtrl?.state.jumpRequested);
     if (this.touchCtrl) this.touchCtrl.state.jumpRequested = false;
-    if (jumpPressed && this.onGround && this.save.stats.stamina > 6) {
+    if (jumpPressed && this.coyoteTimer > 0 && this.save.stats.stamina > 6) {
       this.playerVelY = 6.2 * (1 - weightFactor * 0.25);
       this.onGround = false;
+      this.coyoteTimer = 0;
       this.save.stats.stamina = Math.max(0, this.save.stats.stamina - 6);
     }
 
+    const prevX = this.playerPos.x;
+    const prevZ = this.playerPos.z;
+
     if (this.physics.ready) {
       this.playerVelY = this.onGround ? -1.2 : this.playerVelY - 18 * dt;
-      const res = this.physics.movePlayer(
-        this.playerPos,
-        new THREE.Vector3(dxMove, this.playerVelY * dt, dzMove)
-      );
-      const clamped = this.clampToBikanerRadius(res.nextPos.x, res.nextPos.z);
+      this._moveDelta.set(dxMove, this.playerVelY * dt, dzMove);
+      const res = this.physics.movePlayer(this.playerPos, this._moveDelta);
+      const dyn = this.resolveDynamicVehicleObstacles(null, res.nextPos.x, res.nextPos.z, 0.42);
+      const dynMoved = Math.hypot(dyn.x - res.nextPos.x, dyn.z - res.nextPos.z) > 0.01;
+      const clamped = this.clampToBikanerRadius(dyn.x, dyn.z);
       this.playerPos.set(clamped.x, res.nextPos.y, clamped.z);
-      if (clamped.clamped) {
+      if (clamped.clamped || dynMoved) {
         this.physics.teleportPlayer(clamped.x, res.nextPos.y, clamped.z);
       }
       this.onGround = res.grounded;
       if (this.onGround && this.playerVelY < 0) this.playerVelY = 0;
     } else {
-      const resolved = this.resolveCollisions(this.playerPos.x + dxMove, this.playerPos.z + dzMove, 0.4, this.playerPos.y);
-      const clamped = this.clampToBikanerRadius(resolved.x, resolved.z);
+      const statRes = this.resolveCollisions(this.playerPos.x + dxMove, this.playerPos.z + dzMove, 0.4, this.playerPos.y);
+      const dyn = this.resolveDynamicVehicleObstacles(null, statRes.x, statRes.z, 0.4);
+      const clamped = this.clampToBikanerRadius(dyn.x, dyn.z);
       this.playerPos.x = clamped.x;
       this.playerPos.z = clamped.z;
       const floorY = this.world.junagarh.sampleFloorY?.(clamped.x, clamped.z, this.playerPos.y) ?? 0;
       this.playerVelY -= 18 * dt;
       this.playerPos.y += this.playerVelY * dt;
-      if (this.playerPos.y <= floorY) {
+      if (this.playerPos.y <= floorY + 0.01) {
         this.playerPos.y = floorY;
         this.playerVelY = 0;
         this.onGround = true;
+      } else {
+        this.onGround = false;
       }
     }
 
     this.playerChar.root.position.copy(this.playerPos);
+    const actualHorizSpeed = Math.hypot(this.playerPos.x - prevX, this.playerPos.z - prevZ) / Math.max(0.008, dt);
 
     let anim: AnimState;
     if (this.actionAnim) {
       anim = this.actionAnim;
     } else if (!this.onGround) {
       anim = 'jump';
-    } else if (moving) {
+    } else if (moving && actualHorizSpeed > 0.25) {
       anim = sprinting ? 'run' : 'walk';
     } else {
       anim = this.carried ? 'carry' : 'idle';
@@ -1400,10 +1449,12 @@ class BikaneriDhandhaGame {
     if (this.keys.has('KeyS') || this.keys.has('ArrowDown') || this.touchCtrl?.state.brake) throttle -= 1;
     if (this.keys.has('KeyA') || this.keys.has('ArrowLeft') || this.touchCtrl?.state.steerLeft) steer += 1;
     if (this.keys.has('KeyD') || this.keys.has('ArrowRight') || this.touchCtrl?.state.steerRight) steer -= 1;
+    const handbrake = this.keys.has('Space') || Boolean(this.touchCtrl?.state.handbrake);
     throttle = Math.max(-1, Math.min(1, throttle));
     steer = Math.max(-1, Math.min(1, steer));
 
     if (v.data.fuel <= 0.1) throttle = 0;
+    const groundY = this.world.junagarh.sampleFloorY?.(v.root.position.x, v.root.position.z, v.root.position.y) ?? 0;
 
     stepVehicleDynamics(
       v,
@@ -1411,14 +1462,27 @@ class BikaneriDhandhaGame {
       steer,
       this.save.weather === 'rain',
       dt,
-      (nx, nz, r, py) => this.resolveCollisions(nx, nz, r, py),
-      (x, z, maxR) => this.clampToBikanerRadius(x, z, maxR)
+      (nx, nz, r, py) => this.resolveVehicleHullCollisions(v.data.id, nx, nz, r, py),
+      (x, z, maxR) => this.clampToBikanerRadius(x, z, maxR),
+      {
+        handbrake,
+        groundY,
+        onImpact: (impactSpeed) => {
+          this.audio.playSfx('prop', Math.min(0.85, impactSpeed * 0.08));
+          const prevHp = v.data.health ?? 100;
+          const dmg = Math.max(2, Math.round((impactSpeed - 3.8) * 3.0));
+          v.data.health = Math.max(0, prevHp - dmg);
+          if (v.data.health <= 0 && prevHp > 0) {
+            this.ui.showToast(`${v.data.name} takkar se band ho gi! Pause > Vehicles se repair karvao.`);
+          }
+        },
+      }
     );
 
     this.playerPos.copy(v.root.position);
     if (v.data.type === 'scooter' || v.data.type === 'auto') {
       this.playerChar.root.visible = true;
-      this.playerChar.root.position.set(v.root.position.x, 0.14, v.root.position.z);
+      this.playerChar.root.position.set(v.root.position.x, v.root.position.y + 0.14, v.root.position.z);
       this.playerChar.root.rotation.y = v.data.rotY + Math.PI;
       updateCharacterAnimation(this.playerChar, 'sit', dt);
     } else {
@@ -1436,29 +1500,77 @@ class BikaneriDhandhaGame {
 
     document.getElementById('veh-name')!.textContent = v.data.name;
     document.getElementById('veh-speed')!.textContent = `${Math.round(Math.abs(v.speed) * 3.6)} km/h`;
-    document.getElementById('veh-fuel')!.textContent = `Fuel: ${Math.round(v.data.fuel)}%`;
+    const hp = Math.round(v.data.health ?? 100);
+    document.getElementById('veh-fuel')!.textContent = hp < 100 ? `Fuel: ${Math.round(v.data.fuel)}% • HP: ${hp}%` : `Fuel: ${Math.round(v.data.fuel)}%`;
   }
 
   private resolveCollisions(nx: number, nz: number, radius: number, playerY = 0): { x: number; z: number } {
+    if (this.world?.colliders?.length) {
+      const r = this.physics.spatialGrid.resolveCircle(nx, nz, radius, playerY, 0.32);
+      return { x: r.x, z: r.z };
+    }
+    return { x: nx, z: nz };
+  }
+
+  private resolveDynamicVehicleObstacles(
+    selfId: string | null,
+    nx: number,
+    nz: number,
+    radius: number
+  ): { x: number; z: number } {
     let x = nx;
     let z = nz;
-    for (const b of this.world.colliders) {
-      if (b.minY !== undefined && b.maxY !== undefined) {
-        if (playerY + 1.55 <= b.minY || playerY + 0.3 >= b.maxY) continue;
+    if (this.world?.vehicleInstances) {
+      for (const other of this.world.vehicleInstances.values()) {
+        if (other.data.id === selfId) continue;
+        const hull = VEHICLE_HULLS[other.data.type] ?? VEHICLE_HULLS.sedan;
+        const oFwdX = Math.sin(other.data.rotY);
+        const oFwdZ = Math.cos(other.data.rotY);
+        for (const sign of [-1, 1]) {
+          const cx = other.root.position.x + oFwdX * hull.axleOffset * sign;
+          const cz = other.root.position.z + oFwdZ * hull.axleOffset * sign;
+          const minR = radius + hull.radius;
+          const dx = x - cx;
+          const dz = z - cz;
+          const d2 = dx * dx + dz * dz;
+          if (d2 < minR * minR) {
+            const d = Math.sqrt(d2) || 0.001;
+            const push = minR - d;
+            x += (dx / d) * push;
+            z += (dz / d) * push;
+          }
+        }
       }
-      const closestX = Math.max(b.minX, Math.min(x, b.maxX));
-      const closestZ = Math.max(b.minZ, Math.min(z, b.maxZ));
-      const dx = x - closestX;
-      const dz = z - closestZ;
-      const d2 = dx * dx + dz * dz;
-      if (d2 < radius * radius) {
-        const d = Math.sqrt(d2) || 0.0001;
-        const push = radius - d;
-        x += (dx / d) * push;
-        z += (dz / d) * push;
+    }
+    if (this.citySim) {
+      for (const tv of this.citySim.getTrafficWorldPositions()) {
+        const hx = tv.axis === 'ew' ? tv.halfLen : tv.halfWidth;
+        const hz = tv.axis === 'ew' ? tv.halfWidth : tv.halfLen;
+        const cx = Math.max(tv.x - hx, Math.min(x, tv.x + hx));
+        const cz = Math.max(tv.z - hz, Math.min(z, tv.z + hz));
+        const dx = x - cx;
+        const dz = z - cz;
+        const d2 = dx * dx + dz * dz;
+        if (d2 < radius * radius) {
+          const d = Math.sqrt(d2) || 0.001;
+          const push = radius - d;
+          x += (dx / d) * push;
+          z += (dz / d) * push;
+        }
       }
     }
     return { x, z };
+  }
+
+  private resolveVehicleHullCollisions(
+    selfId: string,
+    nx: number,
+    nz: number,
+    radius: number,
+    groundY = 0
+  ): { x: number; z: number } {
+    const st = this.resolveCollisions(nx, nz, radius, groundY);
+    return this.resolveDynamicVehicleObstacles(selfId, st.x, st.z, radius);
   }
 
   private updateCamera(dt: number): void {
@@ -1486,36 +1598,41 @@ class BikaneriDhandhaGame {
       this.camera.updateProjectionMatrix();
     }
 
-    // Smooth camera acceleration following player/vehicle
+    // Smooth camera acceleration following player/vehicle using pooled scratch vectors
     const rawDist = this.activeVehicle ? 7.4 : this.activeShopCache ? 3.7 : 5.3;
     const heightOff = this.activeVehicle ? 1.8 : 1.55;
-    const rawTarget = new THREE.Vector3(this.playerPos.x, this.playerPos.y + heightOff, this.playerPos.z);
-    this.camSmoothTarget.lerp(rawTarget, Math.min(1, dt * 14));
+    this._camRawTarget.set(this.playerPos.x, this.playerPos.y + heightOff, this.playerPos.z);
+    this.camSmoothTarget.lerp(this._camRawTarget, Math.min(1, dt * 14));
 
-    const tpIdeal = new THREE.Vector3(
-      this.camSmoothTarget.x + Math.sin(this.camYaw) * Math.cos(Math.max(0.06, this.camPitch)) * rawDist,
-      this.camSmoothTarget.y + Math.sin(Math.max(0.06, this.camPitch)) * rawDist,
-      this.camSmoothTarget.z + Math.cos(this.camYaw) * Math.cos(Math.max(0.06, this.camPitch)) * rawDist
+    const pitchSafe = Math.max(0.06, this.camPitch);
+    this._camTpIdeal.set(
+      this.camSmoothTarget.x + Math.sin(this.camYaw) * Math.cos(pitchSafe) * rawDist,
+      this.camSmoothTarget.y + Math.sin(pitchSafe) * rawDist,
+      this.camSmoothTarget.z + Math.cos(this.camYaw) * Math.cos(pitchSafe) * rawDist
     );
 
-    const safeDist = this.physics.castCameraDistance(this.camSmoothTarget, tpIdeal);
-    const tpDir = tpIdeal.clone().sub(this.camSmoothTarget).normalize();
-    const tpPos = this.camSmoothTarget.clone().addScaledVector(tpDir, safeDist);
+    const safeDist = this.physics.castCameraDistance(this.camSmoothTarget, this._camTpIdeal);
+    this._camTpDir.copy(this._camTpIdeal).sub(this.camSmoothTarget);
+    const dirLen = this._camTpDir.length();
+    if (dirLen > 0.0001) this._camTpDir.divideScalar(dirLen);
+    this._camTpPos.copy(this.camSmoothTarget).addScaledVector(this._camTpDir, safeDist);
+    const camFloor = this.world.junagarh.sampleFloorY?.(this._camTpPos.x, this._camTpPos.z, this.playerPos.y) ?? 0;
+    this._camTpPos.y = Math.max(camFloor + 0.42, this._camTpPos.y);
 
     // First-person ideal
-    const fpPos = new THREE.Vector3(this.playerPos.x, this.playerPos.y + 1.64, this.playerPos.z);
+    this._camFpPos.set(this.playerPos.x, this.playerPos.y + 1.64, this.playerPos.z);
     const lookPitch = THREE.MathUtils.clamp(this.camPitch, -0.75, 0.75);
-    const fpLook = new THREE.Vector3(
-      fpPos.x - Math.sin(this.camYaw) * Math.cos(lookPitch) * 4,
-      fpPos.y - Math.sin(lookPitch) * 4,
-      fpPos.z - Math.cos(this.camYaw) * Math.cos(lookPitch) * 4
+    this._camFpLook.set(
+      this._camFpPos.x - Math.sin(this.camYaw) * Math.cos(lookPitch) * 4,
+      this._camFpPos.y - Math.sin(lookPitch) * 4,
+      this._camFpPos.z - Math.cos(this.camYaw) * Math.cos(lookPitch) * 4
     );
 
-    const pos = new THREE.Vector3().lerpVectors(tpPos, fpPos, this.camFirstBlend);
-    const look = new THREE.Vector3().lerpVectors(this.camSmoothTarget, fpLook, this.camFirstBlend);
+    this._camOutPos.lerpVectors(this._camTpPos, this._camFpPos, this.camFirstBlend);
+    this._camOutLook.lerpVectors(this.camSmoothTarget, this._camFpLook, this.camFirstBlend);
 
-    this.camera.position.copy(pos);
-    this.camera.lookAt(look);
+    this.camera.position.copy(this._camOutPos);
+    this.camera.lookAt(this._camOutLook);
 
     if (this.activeVehicle) {
       const vt = this.activeVehicle.data.type;
@@ -2618,11 +2735,44 @@ class BikaneriDhandhaGame {
   }
 
   private enterVehicle(inst: VehicleInstance): void {
+    if (this.carried?.kind === 'prop') {
+      this.ui.showToast('Pehla haath ro saamaan [Q] se chhodo!');
+      return;
+    }
     this.activeVehicle = inst;
     this.playerChar.root.visible = false;
     document.getElementById('vehicle-hud')!.style.display = 'flex';
     setTouchControls('drive', (dx, dy) => this.rotateCam(dx, dy));
-    this.ui.showToast(`${inst.data.name} start ho gayo! WASD soon chalaao`);
+    this.ui.showToast(`${inst.data.name} start ho gayo! WASD chalaao • [Space] Drift • [R] Unstuck`);
+  }
+
+  private unstuckActiveVehicle(): void {
+    const v = this.activeVehicle;
+    if (!v) return;
+    v.speed = 0;
+    const bx = v.root.position.x;
+    const bz = v.root.position.z;
+    const hull = VEHICLE_HULLS[v.data.type] ?? VEHICLE_HULLS.sedan;
+    const candidates: Array<[number, number]> = [[0, 0]];
+    for (let r = 2.5; r <= 12; r += 2.5) {
+      for (let a = 0; a < 8; a++) {
+        const ang = (a / 8) * Math.PI * 2;
+        candidates.push([Math.cos(ang) * r, Math.sin(ang) * r]);
+      }
+    }
+    for (const [ox, oz] of candidates) {
+      const c = this.clampToBikanerRadius(bx + ox, bz + oz, 1988);
+      const res = this.resolveVehicleHullCollisions(v.data.id, c.x, c.z, hull.radius + 0.35, 0);
+      if (Math.hypot(res.x - c.x, res.z - c.z) < 0.08) {
+        const gy = this.world.junagarh.sampleFloorY?.(res.x, res.z, v.root.position.y) ?? 0;
+        v.root.position.set(res.x, gy, res.z);
+        v.data.x = res.x;
+        v.data.z = res.z;
+        this.audio.playSfx('click');
+        this.ui.showToast('Gaadi saaf raste par set ho gi!');
+        return;
+      }
+    }
   }
 
   private exitVehicle(): void {
@@ -2632,30 +2782,39 @@ class BikaneriDhandhaGame {
     this.activeVehicle = null;
     const vx = v.root.position.x;
     const vz = v.root.position.z;
-    const offsets: Array<[number, number]> = [
-      [1.6, 0],
-      [-1.6, 0],
-      [0, 1.6],
-      [0, -1.6],
-      [2.2, 2.2],
-      [-2.2, -2.2],
+    const cosY = Math.cos(v.data.rotY);
+    const sinY = Math.sin(v.data.rotY);
+    // Oriented driver-left, passenger-right, front, rear, and diagonal exit probes
+    const localOffsets: Array<[number, number]> = [
+      [-1.85, 0],
+      [1.85, 0],
+      [-2.5, 0.8],
+      [2.5, 0.8],
+      [0, -2.9],
+      [0, 2.9],
     ];
     let safeX = vx;
     let safeZ = vz;
-    for (const [ox, oz] of offsets) {
-      const c = this.clampToBikanerRadius(vx + ox, vz + oz, 1995);
-      const res = this.resolveCollisions(c.x, c.z, 0.45);
-      if (Math.hypot(res.x - c.x, res.z - c.z) < 0.05) {
-        safeX = res.x;
-        safeZ = res.z;
+    for (const [lx, lz] of localOffsets) {
+      const wx = vx + lx * cosY + lz * sinY;
+      const wz = vz - lx * sinY + lz * cosY;
+      const c = this.clampToBikanerRadius(wx, wz, 1995);
+      const st = this.resolveCollisions(c.x, c.z, 0.45, v.root.position.y);
+      const dyn = this.resolveDynamicVehicleObstacles(null, st.x, st.z, 0.48);
+      if (Math.hypot(dyn.x - c.x, dyn.z - c.z) < 0.08) {
+        safeX = dyn.x;
+        safeZ = dyn.z;
         break;
       }
-      safeX = res.x;
-      safeZ = res.z;
+      safeX = dyn.x;
+      safeZ = dyn.z;
     }
     const finalClamp = this.clampToBikanerRadius(safeX, safeZ, 1995);
-    this.playerPos.set(finalClamp.x, 0, finalClamp.z);
-    this.physics.teleportPlayer(this.playerPos.x, 0, this.playerPos.z);
+    const exitFloorY = this.world.junagarh.sampleFloorY?.(finalClamp.x, finalClamp.z, v.root.position.y) ?? 0;
+    this.playerPos.set(finalClamp.x, exitFloorY, finalClamp.z);
+    this.playerVelY = 0;
+    this.onGround = true;
+    this.physics.teleportPlayer(this.playerPos.x, exitFloorY, this.playerPos.z);
     this.playerChar.root.position.copy(this.playerPos);
     this.playerChar.root.visible = this.save.cameraMode === 'third';
     document.getElementById('vehicle-hud')!.style.display = 'none';
@@ -2916,6 +3075,25 @@ class BikaneriDhandhaGame {
     inst.data.fuel = 100;
     this.audio.playSfx('cash', 0.45);
     this.ui.showToast('Tanki full ho gi!');
+  }
+
+  private handleRepairVehicle(vehicleId: string): void {
+    const inst = this.world.vehicleInstances.get(vehicleId);
+    if (!inst) return;
+    if ((inst.data.health ?? 100) >= 98) {
+      this.ui.showToast('Gaadi bilkul fit hai!');
+      return;
+    }
+    const REPAIR_COST = 250;
+    if (this.save.stats.money < REPAIR_COST) {
+      this.ui.showToast(`Repair khaatar ₹${REPAIR_COST} chaahije.`);
+      return;
+    }
+    this.save.stats.money -= REPAIR_COST;
+    inst.data.health = 100;
+    this.audio.playSfx('cash', 0.5);
+    this.ui.showToast(`${inst.data.name} mistri ne repair kar di!`);
+    this.persistSave(false);
   }
 
   private checkChapterProgress(): void {

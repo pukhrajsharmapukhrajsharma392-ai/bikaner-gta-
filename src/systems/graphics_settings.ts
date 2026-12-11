@@ -121,7 +121,8 @@ export function applyGraphicsToRenderer(
   settings: GraphicsSettings,
   renderer: THREE.WebGLRenderer,
   camera: THREE.PerspectiveCamera,
-  sunLight: THREE.DirectionalLight
+  sunLight: THREE.DirectionalLight,
+  scene?: THREE.Scene
 ): void {
   const maxDpr = isLikelyMobileDevice() ? 1.75 : 2.0;
   const baseDpr = Math.min(window.devicePixelRatio || 1, maxDpr);
@@ -140,6 +141,30 @@ export function applyGraphicsToRenderer(
       sunLight.shadow.map.dispose();
       sunLight.shadow.map = null;
     }
+  }
+
+  if (scene) {
+    const maxCap = Math.max(1, renderer.capabilities.getMaxAnisotropy());
+    const targetAniso =
+      settings.textures === 'low' ? 1 : settings.textures === 'medium' ? Math.min(4, maxCap) : Math.min(8, maxCap);
+    const seen = new Set<THREE.Texture>();
+    scene.traverse((obj) => {
+      const mesh = obj as THREE.Mesh;
+      if (!mesh.material) return;
+      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      for (const m of mats) {
+        const std = m as THREE.MeshStandardMaterial;
+        for (const tex of [std.map, std.normalMap, std.roughnessMap, std.bumpMap, std.emissiveMap]) {
+          if (tex && !seen.has(tex)) {
+            seen.add(tex);
+            if (tex.anisotropy !== targetAniso) {
+              tex.anisotropy = targetAniso;
+              tex.needsUpdate = true;
+            }
+          }
+        }
+      }
+    });
   }
 
   camera.far =

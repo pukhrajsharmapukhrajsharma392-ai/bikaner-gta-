@@ -45,6 +45,7 @@ export function createBikanerCinematicPass(): ShaderPass {
   return new ShaderPass({
     uniforms: {
       tDiffuse: { value: null },
+      uResolution: { value: new THREE.Vector2(1280, 800) },
       uSaturation: { value: 1.08 },
       uContrast: { value: 1.05 },
       uWarmth: { value: 0.06 },
@@ -59,6 +60,7 @@ export function createBikanerCinematicPass(): ShaderPass {
     `,
     fragmentShader: `
       uniform sampler2D tDiffuse;
+      uniform vec2 uResolution;
       uniform float uSaturation;
       uniform float uContrast;
       uniform float uWarmth;
@@ -70,7 +72,7 @@ export function createBikanerCinematicPass(): ShaderPass {
         vec3 col = tex.rgb;
 
         // Subtle crevice micro-contrast from neighborhood luma differential (lightweight screen-space micro-AO feel)
-        vec2 px = vec2(1.0 / 1280.0, 1.0 / 800.0);
+        vec2 px = vec2(1.0) / max(uResolution, vec2(1.0));
         float cCenter = dot(col, vec3(0.299, 0.587, 0.114));
         float cAvg = (
           dot(texture2D(tDiffuse, vUv + vec2(px.x, 0.0)).rgb, vec3(0.299, 0.587, 0.114)) +
