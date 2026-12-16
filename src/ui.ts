@@ -27,6 +27,7 @@ import {
   renderVehicleMenu,
 } from './systems/menus';
 import { REFUEL_COST } from './systems/economy';
+import { GtaSmartphone, SmartphoneAppId } from './systems/smartphone';
 import {
   BIKANER_GIS_LANDMARKS,
   BIKANER_GIS_ROADS,
@@ -83,6 +84,7 @@ export interface UiCallbacks {
   onSelectQuest: (questId: string) => void;
   onToggleQuestTracker: () => void;
   onBankTransfer: (mode: 'deposit' | 'withdraw', amount: number) => boolean;
+  onExchangeDiamonds?: (count: number) => boolean;
   onOpenShopLaptopById: (shopId: string) => void;
   onModalToggle: (open: boolean) => void;
   getTelemetry?: () => {
@@ -98,6 +100,13 @@ export interface UiCallbacks {
 
 export class MarwariUI {
   private elMoney = document.getElementById('hud-money')!;
+  private elDiamonds = document.getElementById('hud-diamonds');
+  private elCustomers = document.getElementById('hud-customers');
+  private elLocTop = document.getElementById('hud-location-top');
+  private elWeatherIco = document.getElementById('hud-weather-ico');
+  private elTriHealth = document.getElementById('tri-health') as HTMLElement | null;
+  private elTriStamina = document.getElementById('tri-stamina') as HTMLElement | null;
+  private elTriMood = document.getElementById('tri-mood') as HTMLElement | null;
   private elBank = document.getElementById('hud-bank')!;
   private elIncome = document.getElementById('hud-income')!;
   private elExpenses = document.getElementById('hud-expenses')!;
@@ -110,6 +119,8 @@ export class MarwariUI {
   private elTime = document.getElementById('hud-time')!;
   private elLoc = document.getElementById('hud-location')!;
   private elFps = document.getElementById('hud-fps')!;
+  private lastWeatherKey = '';
+  public smartphone: GtaSmartphone;
 
   private elQtProg = document.getElementById('qt-progress')!;
   private elQtBody = document.getElementById('qt-body') as HTMLElement;
@@ -189,6 +200,66 @@ export class MarwariUI {
       this.audio.playSfx('click');
       this.cb.onToggleQuestTracker();
     });
+
+    this.smartphone = new GtaSmartphone({
+      onOpenApp: (app: SmartphoneAppId) => {
+        this.openSubMenu(app);
+      },
+      onQuickSave: () => {
+        void this.cb.onSaveRequested();
+      },
+      onToggleCam: () => {
+        this.cb.onToggleCamera();
+      },
+      onToggle: (open: boolean) => {
+        if (open) {
+          this.setPrompt(null, null);
+          if (this.latestSave) this.smartphone.syncState(this.latestSave);
+        }
+      },
+      onPlayClick: () => this.audio.playSfx('click'),
+    });
+
+    document.getElementById('btn-phone')?.addEventListener('click', () => {
+      this.audio.playSfx('click');
+      if (this.isModalOpen) this.closeModal();
+      this.toggleSmartphone();
+    });
+    document.getElementById('btn-settings')?.addEventListener('click', () => {
+      this.audio.playSfx('click');
+      this.smartphone.setOpen(false);
+      this.openSubMenu('settings');
+    });
+    document.getElementById('btn-exit-game')?.addEventListener('click', () => {
+      this.audio.playSfx('click');
+      this.smartphone.setOpen(false);
+      this.openSubMenu('pause');
+    });
+    document.getElementById('hud-top-left')?.addEventListener('click', () => {
+      this.audio.playSfx('click');
+      this.smartphone.setOpen(false);
+      this.openSubMenu('profile');
+    });
+    document.getElementById('btn-top-cash-plus')?.addEventListener('click', () => {
+      this.audio.playSfx('click');
+      this.smartphone.setOpen(false);
+      this.openSubMenu('business');
+    });
+    document.getElementById('btn-top-diamond-plus')?.addEventListener('click', () => {
+      this.audio.playSfx('click');
+      this.smartphone.setOpen(false);
+      this.openSubMenu('business');
+    });
+    document.getElementById('btn-dismiss-rotate')?.addEventListener('click', () => {
+      this.audio.playSfx('click');
+      document.body.classList.add('rotate-dismissed');
+    });
+  }
+
+  public toggleSmartphone(): boolean {
+    const next = this.smartphone.toggle();
+    if (next && this.latestSave) this.smartphone.syncState(this.latestSave);
+    return next;
   }
 
   public showToast(msg: string): void {
@@ -281,20 +352,37 @@ export class MarwariUI {
     const xpPct = Math.min(100, Math.round((save.stats.xp / needXp) * 100));
 
     const isNightWeather = save.timeOfDayMinutes >= 19 * 60 || save.timeOfDayMinutes < 5 * 60;
-    const weatherStr = isNightWeather && save.weather === 'clear' ? 'Saaf Aasmaan' : WEATHER_LABELS[save.weather];
+    const weatherKey = `${save.weather}_${isNightWeather ? 'n' : 'd'}`;
+    if (this.elWeatherIco && weatherKey !== this.lastWeatherKey) {
+      this.lastWeatherKey = weatherKey;
+      this.elWeatherIco.innerHTML =
+        save.weather === 'rain' || save.weather === 'thunderstorm'
+          ? '<svg viewBox="0 0 20 20" width="16" height="16" fill="currentColor"><path d="M5 13a3.5 3.5 0 0 1-.2-7A4.8 4.8 0 0 1 14 7.2 3 3 0 0 1 14.5 13H5zm1.5 2-.8 2.5m4.3-2.5-.8 2.5m4.3-2.5-.8 2.5" stroke="currentColor" stroke-width="1.3"/></svg>'
+          : isNightWeather
+          ? '<svg viewBox="0 0 20 20" width="16" height="16" fill="currentColor"><path d="M14.5 13.5A6.5 6.5 0 0 1 7.5 3a6.5 6.5 0 1 0 9.5 8.5 6.2 6.2 0 0 1-2.5 2z"/></svg>'
+          : '<svg viewBox="0 0 20 20" width="16" height="16" fill="currentColor"><circle cx="10" cy="10" r="4"/><path d="M10 1.5v2.2M10 16.3v2.2M1.5 10h2.2M16.3 10h2.2M4 4l1.6 1.6M14.4 14.4L16 16M16 4l-1.6 1.6M5.6 14.4L4 16" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>';
+    }
     this.elName.textContent = save.stats.name;
     this.elProf.textContent = save.stats.profession;
-    this.elTime.textContent = `${formatMarwariTime(save.timeOfDayMinutes)} • Din ${toMarwariDigits(save.day)} • ${weatherStr}`;
-    this.elLevelRep.textContent = `Level ${toMarwariDigits(save.stats.level)} (${toMarwariDigits(save.stats.xp)}/${toMarwariDigits(needXp)} XP) • ${locName}`;
+    this.elTime.textContent = `Day: ${toMarwariDigits(save.day)} | ${formatMarwariTime(save.timeOfDayMinutes)}`;
+    this.elLevelRep.textContent = `Level ${toMarwariDigits(save.stats.level)}`;
+    if (this.elLocTop) this.elLocTop.textContent = locName;
     this.elBarXp.style.width = `${xpPct}%`;
     this.elLoc.textContent = locName;
 
     this.elMoney.textContent = `₹${Math.round(this.displayedMoney).toLocaleString('en-IN')}`;
+    if (this.elDiamonds) this.elDiamonds.textContent = toMarwariDigits(save.stats.diamonds ?? 0);
+    if (this.elCustomers) this.elCustomers.textContent = toMarwariDigits(save.stats.customersServed ?? 0);
     this.elBank.textContent = `₹${Math.round(this.displayedBank).toLocaleString('en-IN')}`;
     this.elIncome.textContent = `₹${(extras?.todayRevenue ?? 0).toLocaleString('en-IN')}`;
     this.elExpenses.textContent = `₹${(extras?.todayExpenses ?? 0).toLocaleString('en-IN')}`;
-    this.elRep.textContent = `${save.stats.reputation}/100`;
+    const starRating = (save.stats.reputation / 20).toFixed(1);
+    this.elRep.textContent = `★ ${starRating}`;
     this.elEarnings.textContent = `₹${(extras?.totalBizEarnings ?? 0).toLocaleString('en-IN')}`;
+    if (this.elTriHealth) this.elTriHealth.style.width = `${Math.max(0, Math.min(100, save.stats.health))}%`;
+    if (this.elTriStamina) this.elTriStamina.style.width = `${Math.max(0, Math.min(100, save.stats.stamina))}%`;
+    if (this.elTriMood) this.elTriMood.style.width = `${Math.max(0, Math.min(100, save.stats.mood))}%`;
+    this.smartphone.syncState(save);
 
     if (save.graphicsSettings.showFps) {
       this.elFps.style.display = 'block';
@@ -338,10 +426,10 @@ export class MarwariUI {
         this.lastQuestHtml = qHtml;
         this.elQtProg.textContent = `${toMarwariDigits(doneCnt)}/${toMarwariDigits(activeQ.steps.length)}`;
         this.elQtTitle.textContent = activeQ.title;
-        this.elQtReward.textContent = `Inaam: ${activeQ.rewardText}`;
+        this.elQtReward.textContent = `Reward: ${activeQ.rewardText} • +5 Gems`;
         if (extras?.questHint) {
           this.elQtHint.style.display = 'block';
-          this.elQtHint.textContent = `Sujhaav: ${extras.questHint}`;
+          this.elQtHint.textContent = `Tip: ${extras.questHint}`;
         } else {
           this.elQtHint.style.display = 'none';
         }
@@ -349,7 +437,7 @@ export class MarwariUI {
           .map((st, idx) => {
             const isCur = idx === currentIdx;
             const cls = st.completed ? 'done' : isCur ? 'active' : '';
-            const prefix = st.completed ? '✓' : isCur ? '▶' : `${toMarwariDigits(idx + 1)}.`;
+            const prefix = st.completed ? '✓' : isCur ? '▶' : '○';
             const cntTxt =
               st.targetCount > 1
                 ? `${toMarwariDigits(st.currentCount)}/${toMarwariDigits(st.targetCount)}`
@@ -488,10 +576,10 @@ export class MarwariUI {
     const ctx = this.minimapCtx;
     const w = this.minimap.width;
     const h = this.minimap.height;
-    ctx.fillStyle = '#2b1c13';
+    ctx.fillStyle = '#181a20';
     ctx.fillRect(0, 0, w, h);
 
-    const scale = 0.65;
+    const scale = 0.72;
     const cx = w * 0.5;
     const cy = h * 0.5;
     const toMap = (wx: number, wz: number) => ({
@@ -499,75 +587,59 @@ export class MarwariUI {
       y: cy + (wz - save.playerPos.z) * scale,
     });
 
-    // Subtle Bikaner 2 km radius ring & district road rings
-    ctx.strokeStyle = 'rgba(201, 138, 75, 0.25)';
+    // Urban block fill grid around Bikaner roads
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
     ctx.lineWidth = 1;
     const outerOrigin = toMap(0, 0);
     ctx.beginPath();
     ctx.arc(outerOrigin.x, outerOrigin.y, 2000 * scale, 0, Math.PI * 2);
     ctx.stroke();
 
-    ctx.strokeStyle = 'rgba(201, 138, 75, 0.16)';
     const ringTopLeft = toMap(-56, -52);
     ctx.strokeRect(ringTopLeft.x, ringTopLeft.y, 112 * scale, 94 * scale);
     const innerRing = toMap(-340, -340);
     ctx.strokeRect(innerRing.x, innerRing.y, 680 * scale, 680 * scale);
     const midRing = toMap(-880, -880);
     ctx.strokeRect(midRing.x, midRing.y, 1760 * scale, 1760 * scale);
-    const outerBypass = toMap(-1350, -1350);
-    ctx.strokeRect(outerBypass.x, outerBypass.y, 2700 * scale, 2700 * scale);
-    ctx.beginPath();
-    ctx.arc(outerOrigin.x, outerOrigin.y, 1926 * scale, 0, Math.PI * 2);
-    ctx.stroke();
 
-    // Major Bikaner arterial roads + Junagarh Boulevard
-    ctx.strokeStyle = '#6c5a4c';
-    ctx.lineWidth = 6.5;
+    // Major Bikaner arterial roads + Junagarh Boulevard (high-contrast GTA radar style)
     const rNS = toMap(0, 0);
+    const rEW = toMap(0, -4);
+    const rJB = toMap(-280, -161);
+    const rJBEnd = toMap(900, -161);
+
+    ctx.strokeStyle = '#4e5464';
+    ctx.lineWidth = 8.2;
     ctx.beginPath();
     ctx.moveTo(rNS.x, 0);
     ctx.lineTo(rNS.x, h);
-    ctx.stroke();
-
-    const rEW = toMap(0, -4);
-    ctx.beginPath();
     ctx.moveTo(0, rEW.y);
     ctx.lineTo(w, rEW.y);
-    ctx.stroke();
-
-    const rJB = toMap(-280, -161);
-    const rJBEnd = toMap(900, -161);
-    ctx.beginPath();
     ctx.moveTo(rJB.x, rJB.y);
     ctx.lineTo(rJBEnd.x, rJBEnd.y);
     ctx.stroke();
 
-    ctx.strokeStyle = '#4a4039';
-    ctx.lineWidth = 4.2;
+    ctx.strokeStyle = '#2d313b';
+    ctx.lineWidth = 5.6;
     ctx.beginPath();
     ctx.moveTo(rNS.x, 0);
     ctx.lineTo(rNS.x, h);
-    ctx.stroke();
-    ctx.beginPath();
     ctx.moveTo(0, rEW.y);
     ctx.lineTo(w, rEW.y);
-    ctx.stroke();
-    ctx.beginPath();
     ctx.moveTo(rJB.x, rJB.y);
     ctx.lineTo(rJBEnd.x, rJBEnd.y);
     ctx.stroke();
 
     // Kote Gate Square
     const kg = toMap(0, 0);
-    ctx.fillStyle = '#e08943';
-    ctx.fillRect(kg.x - 4, kg.y - 4, 8, 8);
+    ctx.fillStyle = '#f0c048';
+    ctx.fillRect(kg.x - 4.5, kg.y - 4.5, 9, 9);
 
-    // Junagarh Fort authentic fortified architectural rectangle (194m x 153m)
+    // Junagarh Fort footprint
     const jf = toMap(132, -324);
     ctx.fillStyle = 'rgba(218, 128, 70, 0.78)';
     ctx.fillRect(jf.x, jf.y, 194 * scale, 153 * scale);
 
-    // Real OSM GIS Water Polygons (Soorsagar Lake & Public Park Reservoir) + Goal Park on Minimap
     const drawMiniPoly = (pts: ReadonlyArray<{ x: number; z: number }>, fillCol: string) => {
       ctx.fillStyle = fillCol;
       ctx.beginPath();
@@ -580,69 +652,85 @@ export class MarwariUI {
       ctx.closePath();
       ctx.fill();
     };
-    drawMiniPoly(SOORSAGAR_LAKE_POLYGON, 'rgba(54, 156, 204, 0.85)');
-    drawMiniPoly(PUBLIC_PARK_RESERVOIR_POLYGON, 'rgba(54, 156, 204, 0.8)');
-    drawMiniPoly(GOAL_PARK_POLYGON, 'rgba(72, 148, 74, 0.75)');
+    drawMiniPoly(SOORSAGAR_LAKE_POLYGON, 'rgba(44, 150, 212, 0.88)');
+    drawMiniPoly(PUBLIC_PARK_RESERVOIR_POLYGON, 'rgba(44, 150, 212, 0.82)');
+    drawMiniPoly(GOAL_PARK_POLYGON, 'rgba(66, 156, 86, 0.78)');
 
+    // GTA Square Store / Landmark markers with clean crisp frames
     for (const s of save.shops) {
       const p = toMap(s.x, s.z);
-      ctx.fillStyle = s.isJobStall ? '#ffaa33' : s.owned ? '#4ce37d' : s.discovered ? '#f2d379' : '#857566';
-      ctx.beginPath();
-      ctx.arc(p.x, p.y, 3.5, 0, Math.PI * 2);
-      ctx.fill();
+      if (p.x < -8 || p.x > w + 8 || p.y < -8 || p.y > h + 8) continue;
+      ctx.fillStyle = s.isJobStall ? '#f0a830' : s.owned ? '#4ce37d' : s.discovered ? '#896be8' : '#73798a';
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1;
+      ctx.fillRect(p.x - 3.5, p.y - 3.5, 7, 7);
+      ctx.strokeRect(p.x - 3.5, p.y - 3.5, 7, 7);
     }
 
     for (const c of save.competitors) {
       const p = toMap(c.x, c.z);
+      if (p.x < -8 || p.x > w + 8 || p.y < -8 || p.y > h + 8) continue;
       ctx.fillStyle = '#e05858';
       ctx.fillRect(p.x - 2.5, p.y - 2.5, 5, 5);
     }
 
     if (save.navTarget) {
       const np = toMap(save.navTarget.x, save.navTarget.z);
+      // Golden route line toward mission target
+      ctx.strokeStyle = 'rgba(240, 192, 72, 0.65)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.lineTo(np.x, np.y);
+      ctx.stroke();
+
       const pulse = 5.5 + Math.sin(performance.now() * 0.006) * 2.0;
-      ctx.strokeStyle = 'rgba(108, 242, 255, 0.45)';
+      ctx.strokeStyle = 'rgba(240, 192, 72, 0.55)';
       ctx.lineWidth = 1.5;
       ctx.beginPath();
       ctx.arc(np.x, np.y, pulse + 2, 0, Math.PI * 2);
       ctx.stroke();
 
-      ctx.strokeStyle = '#6cf2ff';
-      ctx.lineWidth = 2;
+      ctx.fillStyle = '#f0c048';
       ctx.beginPath();
-      ctx.arc(np.x, np.y, 5.5, 0, Math.PI * 2);
-      ctx.stroke();
+      ctx.arc(np.x, np.y, 4, 0, Math.PI * 2);
+      ctx.fill();
     }
 
-    // Player heading cone & arrow
+    // Player heading cone & crisp GTA arrow
     ctx.save();
     ctx.translate(cx, cy);
     ctx.rotate(-save.playerPos.rotY);
-    ctx.fillStyle = 'rgba(240, 185, 91, 0.2)';
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.16)';
     ctx.beginPath();
     ctx.moveTo(0, 0);
-    ctx.lineTo(-10, -20);
-    ctx.lineTo(10, -20);
+    ctx.lineTo(-10, -21);
+    ctx.lineTo(10, -21);
     ctx.closePath();
     ctx.fill();
 
     ctx.fillStyle = '#ffffff';
+    ctx.strokeStyle = '#111111';
+    ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.moveTo(0, -6.5);
-    ctx.lineTo(4.5, 5);
-    ctx.lineTo(-4.5, 5);
+    ctx.moveTo(0, -7);
+    ctx.lineTo(5, 5.5);
+    ctx.lineTo(0, 2.8);
+    ctx.lineTo(-5, 5.5);
     ctx.closePath();
     ctx.fill();
+    ctx.stroke();
     ctx.restore();
 
     // Subtle North ('N') compass badge
-    ctx.fillStyle = 'rgba(240, 185, 91, 0.85)';
-    ctx.font = 'bold 9px Spectral, sans-serif';
+    ctx.fillStyle = '#f0c048';
+    ctx.font = 'bold 10px sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText('N', w * 0.5, 10);
+    ctx.fillText('N', w * 0.5, 11);
   }
 
   public openModal(title: string, renderFn: (body: HTMLElement) => void): void {
+    this.smartphone.setOpen(false);
     this.isModalOpen = true;
     this.elSimModalSlot.style.display = 'none';
     this.elSimModalSlot.innerHTML = '';
@@ -664,6 +752,7 @@ export class MarwariUI {
   }
 
   public openRawModal(html: string): void {
+    this.smartphone.setOpen(false);
     this.isModalOpen = true;
     this.elDefaultModalWrap.style.display = 'none';
     this.elSimModalSlot.style.display = 'flex';
@@ -714,6 +803,7 @@ export class MarwariUI {
       onNavigateTo: (label, x, z) => this.cb.onSetNavTarget(label, x, z),
       onDropCarried: () => this.cb.onDiscardCarried(),
       onBankTransfer: (mode, amount) => this.cb.onBankTransfer(mode, amount),
+      onExchangeDiamonds: this.cb.onExchangeDiamonds ? (c) => this.cb.onExchangeDiamonds!(c) : undefined,
       onBuyShopFromMenu: (shopId) => this.cb.onBuyShop(shopId),
       onOpenShopLaptop: (shopId) => this.cb.onOpenShopLaptopById(shopId),
       onBuyVehicleFromMenu: (vid) => this.cb.onBuyVehicle(vid),

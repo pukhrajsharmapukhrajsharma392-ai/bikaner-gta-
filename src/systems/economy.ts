@@ -3,6 +3,7 @@ import { DailyHistoryEntry, IngredientId, SaveState, ShopData } from '../types';
 import { GameEventBus } from './event_bus';
 
 export const REFUEL_COST = 60;
+export const DIAMOND_EXCHANGE_VALUE = 250;
 export const SNACK_MIN_PRICE = 5;
 export const SNACK_MAX_PRICE = 200;
 export const MAX_ORDER_QTY = 50;
@@ -85,6 +86,17 @@ export class EconomySystem {
     save.stats.bankMoney -= val;
     save.stats.money += val;
     this.bus.emit('bank_transfer', { delta: -val });
+    return true;
+  }
+
+  public exchangeDiamonds(save: SaveState, count: number): boolean {
+    if (!Number.isFinite(count) || !Number.isInteger(count) || count <= 0) return false;
+    const avail = sanitizeFiniteNonNegInt(save.stats.diamonds, 0, 999999);
+    if (avail < count) return false;
+    save.stats.diamonds = avail - count;
+    const added = count * DIAMOND_EXCHANGE_VALUE;
+    save.stats.money = sanitizeFiniteNonNegInt(save.stats.money) + added;
+    this.bus.emit('payment_received', { shopId: 'diamond_exchange', amount: added, source: 'diamond_exchange' });
     return true;
   }
 

@@ -39,6 +39,7 @@ import {
 import {
   calculateIngredientOrderCost,
   calculateUpgradeCost,
+  DIAMOND_EXCHANGE_VALUE,
   EconomySystem,
   sanitizeSnackPrice,
 } from '../src/systems/economy';
@@ -660,4 +661,78 @@ test('NpcAiSystem Yuka FSM transitions, AI LOD tiers, weather shelter, and Recas
   const clean = sanitizeSaveState(tampered)!;
   assert.equal(clean.graphicsSettings.cameraSensitivity, 2.5);
   assert.equal(clean.graphicsSettings.cameraFov, 48);
+});
+
+test('GTA HUD, Diamond Economy Exchange, Smartphone Drawer & Mobile Landscape Touch IDs exist cleanly', () => {
+  const bus = new GameEventBus();
+  const econ = new EconomySystem(bus);
+  const save = createDefaultSaveState();
+  assert.equal(save.stats.diamonds, 10);
+  assert.equal(save.stats.customersServed, 0);
+
+  // Reject invalid diamond exchanges
+  assert.equal(econ.exchangeDiamonds(save, 0), false);
+  assert.equal(econ.exchangeDiamonds(save, -2), false);
+  assert.equal(econ.exchangeDiamonds(save, 1.5), false);
+  assert.equal(econ.exchangeDiamonds(save, Number.NaN), false);
+  assert.equal(econ.exchangeDiamonds(save, 999), false);
+  assert.equal(save.stats.diamonds, 10);
+
+  // Valid exchange adds exact capital
+  assert.equal(econ.exchangeDiamonds(save, 2), true);
+  assert.equal(save.stats.diamonds, 8);
+  assert.equal(save.stats.money, 2 * DIAMOND_EXCHANGE_VALUE);
+
+  // Completing a quest grants +5 Diamonds cleanly
+  new QuestSystem(bus, () => save, () => {});
+  bus.emit('drank_water', { thirst: 100 });
+  bus.emit('exercised', { strength: 52 });
+  bus.emit('exercised', { strength: 54 });
+  assert.equal(save.stats.diamonds, 13);
+
+  // Sanitize tampered negative diamonds/customersServed
+  const rawPoison = structuredClone(save) as unknown as Record<string, unknown>;
+  (rawPoison.stats as Record<string, unknown>).diamonds = -50;
+  (rawPoison.stats as Record<string, unknown>).customersServed = Number.NaN;
+  const sanitized = sanitizeSaveState(rawPoison)!;
+  assert.equal(sanitized.stats.diamonds, 0);
+  assert.equal(sanitized.stats.customersServed, 0);
+
+  // Verify index.html contains every redesigned GTA HUD, Smartphone & Mobile Touch DOM anchor
+  const html = readFileSync(resolve(process.cwd(), 'index.html'), 'utf8');
+  const requiredIds = [
+    'hud-top-bar',
+    'hud-top-left',
+    'hud-money',
+    'hud-diamonds',
+    'hud-customers',
+    'hud-weather-ico',
+    'btn-phone',
+    'btn-settings',
+    'btn-pause',
+    'btn-exit-game',
+    'btn-map',
+    'btn-cam',
+    'btn-save',
+    'btn-journal',
+    'quest-tracker',
+    'minimap-canvas',
+    'tri-health',
+    'tri-stamina',
+    'tri-mood',
+    'hud-bottom-right',
+    'gta-phone-drawer',
+    'portrait-rotate-hint',
+    'tc-joystick',
+    'tc-punch',
+    'tc-vehicle',
+    'tc-crouch',
+    'tc-jump',
+    'tc-interact',
+    'tc-gas',
+    'tc-brake',
+  ];
+  for (const id of requiredIds) {
+    assert.ok(html.includes(`id="${id}"`), `Expected index.html to define element #${id}`);
+  }
 });

@@ -46,6 +46,7 @@ export interface MenuHostCallbacks {
   onNavigateTo: (label: string, x: number, z: number) => void;
   onDropCarried: () => void;
   onBankTransfer: (mode: 'deposit' | 'withdraw', amount: number) => boolean;
+  onExchangeDiamonds?: (count: number) => boolean;
   onBuyShopFromMenu: (shopId: string) => void;
   onOpenShopLaptop: (shopId: string) => void;
   onBuyVehicleFromMenu: (vehicleId: string) => void;
@@ -491,7 +492,7 @@ export function renderCharacterProfileMenu(host: MenuHostCallbacks): void {
         <div><strong>Naam:</strong> ${esc(st.name)}</div>
         <div><strong>Pesha:</strong> ${esc(st.profession)}</div>
         <div><strong>Shehar Anubhav:</strong> ${toMarwariDigits(s.day)} Din (${toMarwariDigits(s.job.daysWorked)} din kaam)</div>
-        <div><strong>Saakh (Reputation):</strong> ${toMarwariDigits(st.reputation)}/100 • <strong>Dukaanein:</strong> ${toMarwariDigits(ownedShops)}</div>
+        <div><strong>Saakh:</strong> ${toMarwariDigits(st.reputation)}/100 • <strong>Gahak:</strong> ${toMarwariDigits(st.customersServed ?? 0)} • <strong>Heere:</strong> ${toMarwariDigits(st.diamonds ?? 0)}</div>
       </div>
     </div>
     <div class="sim-stat-list">
@@ -550,6 +551,11 @@ export function renderBusinessMenu(host: MenuHostCallbacks): void {
         <button class="btn-sec" data-wd="1000">Withdraw ₹1,000</button>
         <button class="btn-sec" data-wd="999999">Poora Withdraw</button>
       </div>
+      <div class="sim-bank-btns" style="margin-top:8px;border-top:1px solid rgba(194,142,84,0.2);padding-top:8px;">
+        <button class="btn-pri" data-gem="1">Exchange 1 Heera (₹250)</button>
+        <button class="btn-pri" data-gem="5">Exchange 5 Heere (₹1,250)</button>
+      </div>
+      <div class="sim-muted" style="margin-top:5px;">Bikaner Heere (${toMarwariDigits(s.stats.diamonds ?? 0)} gems) missions aur level up se milte hain.</div>
     </div>
     <h3 style="margin:12px 0 8px;">Shehar Ke Competitor Vyapari</h3>
     <div class="sim-comp-list">${compsHtml}</div>
@@ -569,6 +575,13 @@ export function renderBusinessMenu(host: MenuHostCallbacks): void {
       const amt = Number((b as HTMLElement).dataset.wd);
       if (host.onBankTransfer('withdraw', amt)) renderBusinessMenu(host);
       else host.showToast('Bank account mein sufficient balance nahi hai!');
+    })
+  );
+  document.querySelectorAll('[data-gem]').forEach((b) =>
+    b.addEventListener('click', () => {
+      const cnt = Number((b as HTMLElement).dataset.gem);
+      if (host.onExchangeDiamonds?.(cnt)) renderBusinessMenu(host);
+      else host.showToast('Exchange ke liye poore Heere nahi hain! Missions poore karo.');
     })
   );
 }

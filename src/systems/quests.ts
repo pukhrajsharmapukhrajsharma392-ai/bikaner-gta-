@@ -239,6 +239,7 @@ export class QuestSystem {
         if (q.rewardMoney > 0) save.stats.money += q.rewardMoney;
         if (q.rewardRep > 0) save.stats.reputation = Math.min(100, save.stats.reputation + q.rewardRep);
         if (q.rewardXp > 0) save.stats.xp += q.rewardXp;
+        save.stats.diamonds = (save.stats.diamonds ?? 0) + 5;
         this.onQuestEvent('complete', q.title, q.rewardText);
         // Auto-select next incomplete quest
         const next = save.questState.quests.find((x) => !x.completed);

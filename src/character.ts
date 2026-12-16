@@ -955,6 +955,7 @@ export function updateFirstPersonHands(
     anim === 'handover' ||
     anim === 'eat' ||
     anim === 'open_door' ||
+    anim === 'punch' ||
     anim === 'collect_pay' ||
     anim === 'work';
 
@@ -993,6 +994,14 @@ export function updateFirstPersonHands(
   } else if (anim === 'eat') {
     ry = 0.09 + Math.sin(fp.phase * 2.4) * 0.05;
     rx = 0.1;
+  } else if (anim === 'punch') {
+    ry = 0.05;
+    rx = 0.14;
+    rz = -0.22;
+    fp.armR.position.set(rx, ry, -0.16);
+    fp.root.position.set(bobX, -0.26 + bobY, -0.42);
+    fp.armL.position.set(lx, ly, 0.05);
+    return;
   }
 
   fp.root.position.set(bobX, -0.26 + bobY, -0.42);
@@ -1258,6 +1267,20 @@ export function updateCharacterAnimation(
     targetElbowL = 0.85;
     targetElbowR = 0.45;
     targetHeadY += Math.sin(char.phase * 3.5) * 0.25;
+  } else if (state === 'punch') {
+    const swing = Math.sin(char.phase * 3.2);
+    targetLegL = 0.24;
+    targetLegR = -0.28;
+    targetKneeL = -0.22;
+    targetKneeR = -0.16;
+    targetArmL = 0.92;
+    targetElbowL = 1.18;
+    targetArmR = 1.48 + Math.max(0, swing) * 0.28;
+    targetElbowR = 0.35;
+    targetArmRZ = 0.12 * armSign;
+    targetTorsoX = -0.14;
+    targetTorsoZ = -0.18 * armSign;
+    targetHeadX = -0.06;
   } else if (state === 'sit') {
     targetLegL = 1.22;
     targetLegR = 1.22;

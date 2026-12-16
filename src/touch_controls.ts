@@ -20,6 +20,9 @@ export interface TouchControlCallbacks {
   onMap: () => void;
   onHorn: () => void;
   onExitVehicle: () => void;
+  onPunch?: () => void;
+  onCrouch?: () => void;
+  onEnterNearestVehicle?: () => void;
 }
 
 /**
@@ -217,6 +220,9 @@ export class NativeTouchController {
     };
 
     bindTapBtn('tc-interact', () => this.cb.onInteract());
+    bindTapBtn('tc-punch', () => this.cb.onPunch?.());
+    bindTapBtn('tc-vehicle', () => this.cb.onEnterNearestVehicle?.());
+    bindTapBtn('tc-crouch', () => this.cb.onCrouch?.());
     bindTapBtn('tc-jump', () => {
       this.state.jumpRequested = true;
       this.cb.onJump();
@@ -284,6 +290,7 @@ export class NativeTouchController {
         ? interactLabel.replace(/^\[E\]\s*/i, '').slice(0, 14)
         : 'Kaam [E]';
       this.interactBtn.textContent = interactLabel ? `✓ ${shortLbl}` : 'Kaam [E]';
+      this.interactBtn.style.display = 'inline-flex';
     }
     if (hasCarried !== this.lastHasCarried && this.dropBtn) {
       this.lastHasCarried = hasCarried;

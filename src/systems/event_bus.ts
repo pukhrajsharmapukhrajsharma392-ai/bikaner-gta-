@@ -13,7 +13,7 @@ export interface GameEventMap {
   dish_cooked: { shopId: string; snack: SnackId; quality: number };
   food_plated: { shopId: string; snack: SnackId };
   order_delivered: { shopId: string; customerId: string; earned: number };
-  payment_received: { shopId: string; amount: number; source: 'customer' | 'salary' };
+  payment_received: { shopId: string; amount: number; source: 'customer' | 'salary' | 'diamond_exchange' };
   shift_completed: { salary: number; ordersDone: number };
   supply_ordered: { shopId: string; ingredient: IngredientId };
   delivery_arrived: { shopId: string };

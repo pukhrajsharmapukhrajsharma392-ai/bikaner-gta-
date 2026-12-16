@@ -420,6 +420,19 @@ class BikaneriDhandhaGame {
           this.exitVehicle();
         }
       },
+      onPunch: () => {
+        this.audio.unlock();
+        this.handlePunchAction();
+      },
+      onCrouch: () => {
+        if (!this.ui.isModalOpen && !this.activeVehicle && this.screen === 'playing') {
+          this.isCrouching = !this.isCrouching;
+        }
+      },
+      onEnterNearestVehicle: () => {
+        this.audio.unlock();
+        this.enterNearestVehicleShortcut();
+      },
     });
     attachNativeTouchController(this.touchCtrl);
 
@@ -490,6 +503,14 @@ class BikaneriDhandhaGame {
         if (ok) {
           this.audio.playSfx('cash', 0.45);
           this.ui.showToast(mode === 'deposit' ? 'Bank mein jama safal!' : 'Bank soon nikaasi safal!');
+        }
+        return ok;
+      },
+      onExchangeDiamonds: (count) => {
+        const ok = this.economy.exchangeDiamonds(this.save, count);
+        if (ok) {
+          this.audio.playSfx('cash', 0.48);
+          this.ui.showToast(`+${count * 250} ₹ Vyapar Capital Prapt!`);
         }
         return ok;
       },
@@ -695,6 +716,7 @@ class BikaneriDhandhaGame {
 
   private returnToTitleScreen(): void {
     this.screen = 'title';
+    this.ui.smartphone?.setOpen(false);
     this.ui.closeModal();
     this.resetTransientRuntimeState();
     document.getElementById('hud')!.classList.remove('visible');
@@ -825,8 +847,20 @@ class BikaneriDhandhaGame {
 
       if (e.code === 'Escape') {
         this.audio.playSfx('click');
-        if (this.ui.isModalOpen) this.ui.closeModal();
+        if (this.ui.smartphone.isOpen) this.ui.smartphone.setOpen(false);
+        else if (this.ui.isModalOpen) this.ui.closeModal();
         else this.ui.openSubMenu('pause');
+        return;
+      }
+      if (e.code === 'Tab') {
+        e.preventDefault();
+        this.audio.playSfx('click');
+        if (this.ui.isModalOpen) this.ui.closeModal();
+        this.ui.toggleSmartphone();
+        return;
+      }
+      if (e.code === 'KeyF' && !this.ui.isModalOpen) {
+        this.enterNearestVehicleShortcut();
         return;
       }
       if (e.code === 'KeyJ' && !this.activeVehicle) {
@@ -2373,6 +2407,7 @@ class BikaneriDhandhaGame {
     }
     if (!missed && earned > 0) {
       this.save.stats.mood = Math.min(100, this.save.stats.mood + 2);
+      this.save.stats.customersServed = (this.save.stats.customersServed ?? 0) + 1;
       this.bus.emit('payment_received', { shopId, amount: earned, source: 'customer' });
     }
 
@@ -2891,6 +2926,61 @@ class BikaneriDhandhaGame {
     this.setCarried(null);
   }
 
+  private handlePunchAction(): void {
+    if (this.ui.isModalOpen || this.activeVehicle || this.screen !== 'playing') return;
+    this.playActionAnim('punch', 0.42);
+    this.audio.playSfx('click', 0.45);
+    this.save.stats.stamina = Math.max(0, this.save.stats.stamina - 2);
+    if (this.currentTarget?.kind === 'exercise') {
+      this.triggerInteraction(this.currentTarget);
+    }
+  }
+
+  private enterNearestVehicleShortcut(): void {
+    if (this.ui.isModalOpen || this.screen !== 'playing') return;
+    if (this.activeVehicle) {
+      this.exitVehicle();
+      return;
+    }
+    let nearest: VehicleInstance | null = null;
+    let nearestDist = 14;
+    for (const inst of this.world.vehicleInstances.values()) {
+      const d = Math.hypot(inst.root.position.x - this.playerPos.x, inst.root.position.z - this.playerPos.z);
+      if (d < nearestDist) {
+        nearestDist = d;
+        nearest = inst;
+      }
+    }
+    if (nearest) {
+      if (nearest.data.owned) {
+        this.enterVehicle(nearest);
+      } else {
+        this.ui.openVehicleModal(this.save, nearest.data);
+      }
+      return;
+    }
+    let nearestOwned: VehicleInstance | null = null;
+    let minOwned = 99999;
+    for (const inst of this.world.vehicleInstances.values()) {
+      if (!inst.data.owned) continue;
+      const d = Math.hypot(inst.root.position.x - this.playerPos.x, inst.root.position.z - this.playerPos.z);
+      if (d < minOwned) {
+        minOwned = d;
+        nearestOwned = inst;
+      }
+    }
+    if (nearestOwned) {
+      this.save.navTarget = {
+        label: nearestOwned.data.name,
+        x: nearestOwned.root.position.x,
+        z: nearestOwned.root.position.z,
+      };
+      this.ui.showToast(`${nearestOwned.data.name} ${Math.round(minOwned)}m door hai — Map par marker set!`);
+    } else {
+      this.ui.openSubMenu('vehicles');
+    }
+  }
+
   private enterVehicle(inst: VehicleInstance): void {
     if (this.carried?.kind === 'prop') {
       this.ui.showToast('Pehla haath ro saamaan [Q] se chhodo!');
@@ -3257,8 +3347,9 @@ class BikaneriDhandhaGame {
     const newLevel = 1 + Math.floor(this.save.stats.xp / 100);
     if (newLevel > this.save.stats.level) {
       this.save.stats.level = newLevel;
+      this.save.stats.diamonds = (this.save.stats.diamonds ?? 0) + 3;
       this.audio.playSfx('success', 0.6);
-      this.ui.showToast(`Badhai! Ab Level ${newLevel} par pahunch gya!`);
+      this.ui.showToast(`Badhai! Ab Level ${newLevel} par pahunch gya! (+3 Gems)`);
     }
 
     const ownedShops = this.save.shops.filter((s) => s.owned);
@@ -3277,8 +3368,9 @@ class BikaneriDhandhaGame {
 
     if (ch > this.save.chapterIndex) {
       this.save.chapterIndex = ch;
+      this.save.stats.diamonds = (this.save.stats.diamonds ?? 0) + 2;
       this.audio.playSfx('success', 0.7);
-      this.ui.showToast(`Nayo Adhyay: ${CHAPTERS[ch].title}`);
+      this.ui.showToast(`Nayo Adhyay: ${CHAPTERS[ch].title} (+2 Gems)`);
       if (ch === 3) {
         const firstShop = this.save.shops.find((s) => s.id === 'shop_kachori_1')!;
         this.save.navTarget = { label: firstShop.name, x: firstShop.x, z: firstShop.z };

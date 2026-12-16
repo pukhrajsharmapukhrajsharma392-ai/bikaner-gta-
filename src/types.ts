@@ -79,6 +79,7 @@ export type AnimState =
   | 'eat'
   | 'phone'
   | 'open_door'
+  | 'punch'
   | 'react_happy'
   | 'react_angry';
 
@@ -167,6 +168,8 @@ export interface PlayerStats {
   profession: string;
   money: number;
   bankMoney: number;
+  diamonds: number;
+  customersServed: number;
   dailySalary: number;
   level: number;
   xp: number;
