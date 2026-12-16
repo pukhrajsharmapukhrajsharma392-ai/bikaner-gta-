@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { N8AOPass } from 'n8ao';
+import type { GraphicsPreset } from '../types';
 
 export interface WebGPUProbeReport {
   supported: boolean;
@@ -13,33 +15,74 @@ export interface RoadPuddleUniforms {
 }
 
 /**
- * Safely probes browser WebGPU availability while keeping WebGL2 HalfFloat MSAA
+ * Safely probes browser WebGPU availability while keeping WebGL2 HalfFloat + N8AO
  * compatibility guaranteed across desktop & mobile GPUs.
  */
 export async function probeWebGPUBackend(): Promise<WebGPUProbeReport> {
   if (typeof navigator === 'undefined' || !('gpu' in navigator)) {
-    return { supported: false, activeBackend: 'webgl2', adapterInfo: 'WebGL2 MSAA Active' };
+    return { supported: false, activeBackend: 'webgl2', adapterInfo: 'WebGL2 N8AO + SMAA Active' };
   }
   try {
     const gpu = (navigator as unknown as { gpu?: { requestAdapter?: () => Promise<{ name?: string; info?: { architecture?: string; vendor?: string } } | null> } }).gpu;
     const adapter = await gpu?.requestAdapter?.();
     if (!adapter) {
-      return { supported: false, activeBackend: 'webgl2', adapterInfo: 'WebGL2 MSAA (No WebGPU Adapter)' };
+      return { supported: false, activeBackend: 'webgl2', adapterInfo: 'WebGL2 N8AO (No WebGPU Adapter)' };
     }
     const vendor = adapter.info?.vendor || 'GPU Ready';
     const arch = adapter.info?.architecture || '';
     return {
       supported: true,
       activeBackend: 'webgl2',
-      adapterInfo: `WebGL2 Post-FX (WebGPU Adapter Verified: ${vendor} ${arch})`.trim(),
+      adapterInfo: `WebGL2 N8AO + SMAA (WebGPU Verified: ${vendor} ${arch})`.trim(),
     };
   } catch {
-    return { supported: false, activeBackend: 'webgl2', adapterInfo: 'WebGL2 MSAA Fallback' };
+    return { supported: false, activeBackend: 'webgl2', adapterInfo: 'WebGL2 Post-FX Fallback' };
   }
 }
 
 /**
- * Custom GLSL Filmic Color-Grading, Sandstone/Shadow Split-Toning & Crevice Micro-AO ShaderPass.
+ * Builds and tunes temporally stable N8AO Screen-Space Ambient Occlusion pass.
+ */
+export function createConfiguredN8AOPass(
+  scene: THREE.Scene,
+  camera: THREE.PerspectiveCamera,
+  width: number,
+  height: number,
+  preset: GraphicsPreset
+): N8AOPass {
+  const pass = new N8AOPass(scene, camera, Math.max(1, width), Math.max(1, height));
+  pass.configuration.gammaCorrection = false; // Handled once downstream in OutputPass
+  pass.configuration.aoRadius = 2.8;
+  pass.configuration.distanceFalloff = 1.05;
+  pass.configuration.intensity = 2.4;
+  pass.configuration.color.setHex(0x1b0f08); // Subtle warm sandstone crevice tint
+  applyPresetToN8AOPass(pass, preset);
+  return pass;
+}
+
+export function applyPresetToN8AOPass(pass: N8AOPass, preset: GraphicsPreset): void {
+  if (preset === 'low') {
+    pass.enabled = false;
+    return;
+  }
+  pass.enabled = true;
+  if (preset === 'ultra') {
+    pass.setQualityMode('High');
+    pass.configuration.halfRes = false;
+    pass.configuration.intensity = 2.55;
+  } else if (preset === 'high') {
+    pass.setQualityMode('Medium');
+    pass.configuration.halfRes = true;
+    pass.configuration.intensity = 2.4;
+  } else {
+    pass.setQualityMode('Performance');
+    pass.configuration.halfRes = true;
+    pass.configuration.intensity = 2.0;
+  }
+}
+
+/**
+ * Custom GLSL Filmic Color-Grading, Split-Toning, Underwater Absorption & Thunderstorm Flash Pass.
  */
 export function createBikanerCinematicPass(): ShaderPass {
   return new ShaderPass({
@@ -50,6 +93,9 @@ export function createBikanerCinematicPass(): ShaderPass {
       uContrast: { value: 1.05 },
       uWarmth: { value: 0.06 },
       uVignette: { value: 0.16 },
+      uUnderwater: { value: 0.0 },
+      uLightningFlash: { value: 0.0 },
+      uTime: { value: 0.0 },
     },
     vertexShader: `
       varying vec2 vUv;
@@ -65,13 +111,23 @@ export function createBikanerCinematicPass(): ShaderPass {
       uniform float uContrast;
       uniform float uWarmth;
       uniform float uVignette;
+      uniform float uUnderwater;
+      uniform float uLightningFlash;
+      uniform float uTime;
       varying vec2 vUv;
 
       void main() {
-        vec4 tex = texture2D(tDiffuse, vUv);
+        vec2 uvSample = vUv;
+        if (uUnderwater > 0.01) {
+          uvSample += vec2(
+            sin(vUv.y * 28.0 + uTime * 3.2) * 0.003 * uUnderwater,
+            cos(vUv.x * 24.0 + uTime * 2.7) * 0.002 * uUnderwater
+          );
+        }
+        vec4 tex = texture2D(tDiffuse, clamp(uvSample, vec2(0.001), vec2(0.999)));
         vec3 col = tex.rgb;
 
-        // Subtle crevice micro-contrast from neighborhood luma differential (lightweight screen-space micro-AO feel)
+        // Subtle crevice micro-contrast from neighborhood luma differential
         vec2 px = vec2(1.0) / max(uResolution, vec2(1.0));
         float cCenter = dot(col, vec3(0.299, 0.587, 0.114));
         float cAvg = (
@@ -80,7 +136,7 @@ export function createBikanerCinematicPass(): ShaderPass {
           dot(texture2D(tDiffuse, vUv + vec2(0.0, px.y)).rgb, vec3(0.299, 0.587, 0.114)) +
           dot(texture2D(tDiffuse, vUv - vec2(0.0, px.y)).rgb, vec3(0.299, 0.587, 0.114))
         ) * 0.25;
-        float edgeDelta = clamp((cCenter - cAvg) * 0.55, -0.08, 0.12);
+        float edgeDelta = clamp((cCenter - cAvg) * 0.42, -0.06, 0.09);
         col *= (1.0 + edgeDelta);
 
         // Warm Rajasthan sunlight highlight / cool twilight shadow split-toning
@@ -93,10 +149,20 @@ export function createBikanerCinematicPass(): ShaderPass {
         col = mix(vec3(lum), col, uSaturation);
         col = (col - 0.5) * uContrast + 0.5;
 
+        // Brief lightning flash exposure lift during thunderstorms
+        if (uLightningFlash > 0.005) {
+          col += vec3(0.45, 0.52, 0.72) * uLightningFlash;
+        }
+
+        // Soorsagar underwater jade scattering tint when submerged
+        if (uUnderwater > 0.01) {
+          col = mix(col, vec3(0.07, 0.28, 0.31), uUnderwater * 0.52);
+        }
+
         // Soft edge vignette
         vec2 dist = vUv - 0.5;
-        float vig = 1.0 - dot(dist, dist) * uVignette;
-        col *= clamp(vig, 0.72, 1.0);
+        float vig = 1.0 - dot(dist, dist) * (uVignette + uUnderwater * 0.24);
+        col *= clamp(vig, 0.68, 1.0);
 
         gl_FragColor = vec4(max(col, vec3(0.0)), tex.a);
       }

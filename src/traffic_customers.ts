@@ -30,6 +30,7 @@ import {
 } from './types';
 import { ColliderBox, disposeObject3D, ShopVisuals, VehicleInstance } from './world';
 import { SpatialBoxGrid } from './systems/spatial_grid';
+import { NpcAiSystem, NpcBrainEntity, NpcRoleCategory } from './systems/npc_ai';
 
 export interface CustomerSpeechEvent {
   profile: VoiceProfile;
@@ -55,6 +56,8 @@ interface PedestrianNPC {
   speed: number;
   lineIdx: number;
   isEmployer?: boolean;
+  role?: NpcRoleCategory;
+  brain?: NpcBrainEntity;
   pauseTimer: number;
   idleAnim: 'idle' | 'phone';
   expr: FacialExpression;
@@ -168,6 +171,8 @@ export function formatOrderSummary(order: ActiveCustomerOrder): string {
 export class CitySimulation {
   public pedestrians: PedestrianNPC[] = [];
   public shopCustomers: ShopCustomerAgent[] = [];
+  public readonly npcAi = new NpcAiSystem();
+  private navInitTriggered = false;
   private deliveries: DeliveryWorkerAgent[] = [];
   private traffic: TrafficVehicleAgent[] = [];
   private spawnTimer = 2.0;
@@ -208,29 +213,52 @@ export class CitySimulation {
       new THREE.Vector3(24, 0, -4),
       new THREE.Vector3(-44, 0, 4),
       new THREE.Vector3(44, 0, 4),
+      new THREE.Vector3(160, 0, -162),
     ];
-    const styles: CharacterRoleStyle[] = ['cust_m', 'cust_f', 'cust_old', 'cust_young'];
-    for (let i = 0; i < 8; i++) {
-      const style = styles[i % styles.length];
-      const hasTurban = style !== 'cust_f' && i % 2 === 0;
+    const styles: CharacterRoleStyle[] = ['cust_m', 'cust_f', 'cust_old', 'cust_young', 'delivery', 'cust_m'];
+    const roles: NpcRoleCategory[] = ['pedestrian', 'resident', 'worker', 'security', 'pedestrian', 'worker'];
+    for (let i = 0; i < 12; i++) {
+      const role = roles[i % roles.length];
+      const style = role === 'security' ? 'cust_m' : styles[i % styles.length];
+      const hasTurban = role === 'security' || (style !== 'cust_f' && i % 2 === 0);
+      const shirtColor =
+        role === 'security'
+          ? '#6e6244'
+          : role === 'worker'
+          ? '#4b6584'
+          : SHIRT_PALETTE[i % SHIRT_PALETTE.length];
+      const turbanColor = role === 'security' ? '#8c3322' : TURBAN_PALETTE[i % TURBAN_PALETTE.length];
       const npc = await createCharacter(
         'assets/models/npc_local.glb',
-        SHIRT_PALETTE[i % SHIRT_PALETTE.length],
-        TURBAN_PALETTE[i % TURBAN_PALETTE.length],
+        shirtColor,
+        turbanColor,
         hasTurban,
         style
       );
-      const start = waypoints[i % waypoints.length].clone().add(new THREE.Vector3((i - 3) * 2, 0, 0));
+      const start = waypoints[i % waypoints.length].clone().add(new THREE.Vector3((i - 5) * 1.8, 0, 0));
+      const nextTarget = waypoints[(i + 2) % waypoints.length].clone();
+      const baseSpeed = role === 'worker' ? 1.38 : role === 'security' ? 1.52 : 1.45 + (i % 3) * 0.25;
+      const prefIdle = i % 3 === 0 && role !== 'security' ? 'phone' : 'idle';
       npc.root.position.copy(start);
       this.scene.add(npc.root);
+      const brain = this.npcAi.registerNpc(
+        `npc_${i}`,
+        role,
+        start,
+        nextTarget,
+        baseSpeed,
+        prefIdle
+      );
       this.pedestrians.push({
         char: npc,
         pos: start,
-        target: waypoints[(i + 2) % waypoints.length].clone(),
-        speed: 1.45 + (i % 3) * 0.3,
+        target: nextTarget,
+        speed: baseSpeed,
         lineIdx: i % NPC_PASSERBY_LINES.length,
+        role,
+        brain,
         pauseTimer: 0,
-        idleAnim: i % 3 === 0 ? 'phone' : 'idle',
+        idleAnim: prefIdle,
         expr: 'neutral',
         reactTimer: 0,
       });
@@ -254,14 +282,15 @@ export class CitySimulation {
           m.castShadow = true;
           m.receiveShadow = true;
           if (m.material instanceof THREE.MeshStandardMaterial) {
-            m.material = m.material.clone();
-            m.material.envMapIntensity = 1.25;
-            const matName = m.material.name.toLowerCase();
+            const clonedMat = m.material.clone();
+            m.material = clonedMat;
+            clonedMat.envMapIntensity = 1.25;
+            const matName = clonedMat.name.toLowerCase();
             if (tintHex && matName.includes('carpaint')) {
-              m.material.color.setHex(tintHex);
+              clonedMat.color.setHex(tintHex);
             } else if (matName.includes('glass') || matName.includes('windshield')) {
-              m.material.roughness = 0.06;
-              m.material.envMapIntensity = 1.6;
+              clonedMat.roughness = 0.06;
+              clonedMat.envMapIntensity = 1.6;
             }
           }
         }
@@ -609,6 +638,35 @@ export class CitySimulation {
     const hour = save.timeOfDayMinutes / 60;
     const marketOpen = hour >= 6.5 && hour <= 22.0;
 
+    if (!this.navInitTriggered && colliders.length > 0) {
+      this.navInitTriggered = true;
+      void this.npcAi.initRecastNavigation(colliders);
+    }
+
+    // Step modular Yuka FSM + C++ Recast Crowd steering once per frame
+    this.npcAi.step(
+      {
+        dt,
+        hourOfDay: hour,
+        weather: save.weather,
+        playerPos,
+        hornPos,
+        colliders,
+        spatialGrid,
+      },
+      (x, z, pad) => hitsCollider(x, z, colliders, pad, spatialGrid),
+      (brain) => {
+        for (let attempt = 0; attempt < 5; attempt++) {
+          const nx = (Math.random() - 0.5) * 92;
+          const nz = (Math.random() - 0.5) * 68;
+          if (!hitsCollider(nx, nz, colliders, 0.8, spatialGrid)) {
+            brain.target.set(nx, 0, nz);
+            break;
+          }
+        }
+      }
+    );
+
     // 1. Ambient pedestrians & Employer
     for (const p of this.pedestrians) {
       if (p.isEmployer) {
@@ -625,6 +683,43 @@ export class CitySimulation {
           false,
           nearP ? 'speaking' : 'neutral'
         );
+        continue;
+      }
+
+      if (p.brain) {
+        const b = p.brain;
+        p.pos.copy(b.worldPos);
+        p.char.root.position.copy(p.pos);
+        p.char.root.visible = b.lodTier !== 'culled';
+
+        if (!p.char.root.visible) continue;
+
+        const nearPlayer = p.pos.distanceTo(playerPos) < 3.4;
+        if (b.mode === 'flee') {
+          p.expr = 'angry';
+        } else if (b.mode === 'chat' || nearPlayer) {
+          p.expr = nearPlayer ? 'happy' : 'speaking';
+        } else {
+          p.expr = 'neutral';
+        }
+
+        if (b.desiredSpeed > 0.05 && b.steerVel.lengthSq() > 0.01) {
+          p.char.root.rotation.y = Math.atan2(-b.steerVel.x, -b.steerVel.z);
+        } else if (nearPlayer) {
+          _v0.copy(playerPos).sub(p.pos);
+          p.char.root.rotation.y = Math.atan2(-_v0.x, -_v0.z);
+        }
+
+        if (b.lodTier !== 'low') {
+          updateCharacterAnimation(
+            p.char,
+            nearPlayer && b.desiredSpeed < 0.1 ? 'idle' : b.desiredAnim,
+            dt,
+            undefined,
+            false,
+            p.expr
+          );
+        }
         continue;
       }
 

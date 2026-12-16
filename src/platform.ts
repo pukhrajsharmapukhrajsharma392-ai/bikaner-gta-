@@ -529,7 +529,23 @@ export function sanitizeSaveState(raw: unknown): SaveState | null {
       sfxVolume: sanitizeFiniteClamp(r.audioSettings?.sfxVolume, 0, 1, def.audioSettings.sfxVolume),
       bgmVolume: sanitizeFiniteClamp(r.audioSettings?.bgmVolume, 0, 1, def.audioSettings.bgmVolume),
     },
-    graphicsSettings: { ...def.graphicsSettings, ...(r.graphicsSettings || {}) },
+    graphicsSettings: {
+      ...def.graphicsSettings,
+      ...(r.graphicsSettings || {}),
+      cameraSensitivity: sanitizeFiniteClamp(
+        r.graphicsSettings?.cameraSensitivity,
+        0.25,
+        2.5,
+        def.graphicsSettings.cameraSensitivity ?? 1.0
+      ),
+      cameraInvertY: Boolean(r.graphicsSettings?.cameraInvertY ?? def.graphicsSettings.cameraInvertY),
+      cameraFov: sanitizeFiniteClamp(
+        r.graphicsSettings?.cameraFov,
+        48,
+        82,
+        def.graphicsSettings.cameraFov ?? 58
+      ),
+    },
     questState:
       r.questState && Array.isArray(r.questState.quests) && r.questState.quests.length > 0
         ? {

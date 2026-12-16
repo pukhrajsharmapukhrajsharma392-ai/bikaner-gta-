@@ -13,6 +13,21 @@ export type CharacterRoleStyle =
 
 export type FacialExpression = 'neutral' | 'happy' | 'angry' | 'speaking';
 
+export interface CharacterAnimOptions {
+  /** Terrain slope dot forward vector (-dh/dfwd, negative when walking uphill) */
+  slopeFwd?: number;
+  /** Terrain slope dot right vector */
+  slopeRight?: number;
+  /** Target relative head look yaw offset (radians) */
+  lookAtYaw?: number;
+  /** Target relative head look pitch offset (radians) */
+  lookAtPitch?: number;
+  /** Landing impact squash amount [0..1] */
+  landingSquash?: number;
+  /** Locomotion speed scale (e.g., 0.85 on sand, 0.7 in water) */
+  surfaceSpeedScale?: number;
+}
+
 export interface ArticulatedCharacter {
   root: THREE.Group;
   torso: THREE.Object3D | null;
@@ -270,25 +285,40 @@ export async function createCharacter(
   const handL = clone.getObjectByName('HandL') ?? null;
   const handR = clone.getObjectByName('HandR') ?? null;
 
-  const skinMat = new THREE.MeshStandardMaterial({
+  const skinMat = new THREE.MeshPhysicalMaterial({
     color: baseSkinHex,
-    roughness: 0.62,
+    roughness: 0.56,
     metalness: 0.02,
-    envMapIntensity: 0.65,
+    clearcoat: 0.08,
+    clearcoatRoughness: 0.68,
+    sheen: 0.24,
+    sheenRoughness: 0.72,
+    sheenColor: new THREE.Color(0xe6b595),
+    envMapIntensity: 0.68,
   });
-  const shirtMat = new THREE.MeshStandardMaterial({
+  const shirtMat = new THREE.MeshPhysicalMaterial({
     color: shirtHex,
     roughness: 0.84,
+    sheen: 0.52,
+    sheenRoughness: 0.78,
+    sheenColor: new THREE.Color(shirtHex).lerp(new THREE.Color(0xffffff), 0.28),
     envMapIntensity: 0.55,
   });
-  const pantMat = new THREE.MeshStandardMaterial({
+  const pantMat = new THREE.MeshPhysicalMaterial({
     color: roleStyle === 'owner' || roleStyle === 'cust_old' ? 0xeae0cc : basePantHex,
     roughness: 0.86,
+    sheen: 0.35,
+    sheenRoughness: 0.82,
   });
   const shoeMat = new THREE.MeshStandardMaterial({ color: 0x3a2416, roughness: 0.45 });
   const hairColor = roleStyle === 'owner' || roleStyle === 'cust_old' ? 0xd2cec8 : 0x1a1410;
   const hairMat = new THREE.MeshStandardMaterial({ color: hairColor, roughness: 0.78 });
-  const turbanMat = new THREE.MeshStandardMaterial({ color: turbanHex, roughness: 0.74 });
+  const turbanMat = new THREE.MeshPhysicalMaterial({
+    color: turbanHex,
+    roughness: 0.74,
+    sheen: 0.55,
+    sheenRoughness: 0.72,
+  });
   const goldMat = new THREE.MeshStandardMaterial({ color: 0xe3af48, metalness: 0.8, roughness: 0.28 });
 
   // --- 1. Sculpted Torso & Rajasthani Kurta / Clothing ---
@@ -910,7 +940,8 @@ export function updateFirstPersonHands(
     (fp.sleeveL.material as THREE.MeshStandardMaterial).color.set(shirtHex);
     (fp.sleeveR.material as THREE.MeshStandardMaterial).color.set(shirtHex);
   }
-  const spd = anim === 'run' ? 11 : anim === 'walk' ? 7 : 4.5;
+  const isLocomoting = anim === 'walk' || anim === 'run' || anim === 'crouch_walk' || anim === 'wade';
+  const spd = anim === 'run' ? 11 : anim === 'walk' ? 7 : isLocomoting ? 5.2 : 4.5;
   fp.phase += dt * spd;
 
   const isAction =
@@ -927,10 +958,10 @@ export function updateFirstPersonHands(
     anim === 'collect_pay' ||
     anim === 'work';
 
-  fp.root.visible = carrying || isAction || anim === 'walk' || anim === 'run';
+  fp.root.visible = carrying || isAction || isLocomoting;
 
-  const bobX = anim === 'walk' || anim === 'run' ? Math.sin(fp.phase) * 0.018 : 0;
-  const bobY = anim === 'walk' || anim === 'run' ? Math.abs(Math.cos(fp.phase)) * 0.016 : Math.sin(fp.phase * 0.5) * 0.005;
+  const bobX = isLocomoting ? Math.sin(fp.phase) * 0.018 : 0;
+  const bobY = isLocomoting ? Math.abs(Math.cos(fp.phase)) * 0.016 : Math.sin(fp.phase * 0.5) * 0.005;
 
   let lx = -0.24;
   let rx = 0.24;
@@ -993,17 +1024,22 @@ export function updateCharacterAnimation(
   carrying = false,
   expr: FacialExpression = 'neutral',
   turnLean = 0,
-  carryWeightFactor = 0
+  carryWeightFactor = 0,
+  opts?: CharacterAnimOptions
 ): void {
+  const safeDt = Math.min(0.05, Math.max(0.0005, dt));
+  const speedScale = opts?.surfaceSpeedScale ?? 1.0;
   const speed =
     state === 'run'
-      ? 12.2
+      ? 12.2 * speedScale
       : state === 'walk'
-      ? 7.8
+      ? 7.8 * speedScale
+      : state === 'crouch_walk' || state === 'wade'
+      ? 5.6 * speedScale
       : state === 'work' || state === 'fry' || state === 'stir_tea' || state === 'clean' || state === 'pack_bhujia' || state === 'eat'
       ? 6.4
       : 2.2;
-  char.phase += dt * speed;
+  char.phase += safeDt * speed;
 
   // Natural blinking & facial expression morphing
   char.blinkTimer -= dt;
@@ -1041,8 +1077,11 @@ export function updateCharacterAnimation(
   }
 
   const lerp = (a: number, b: number, t: number) => a + (b - a) * Math.min(1, t);
-  const k = Math.min(1, dt * 14);
+  const k = 1 - Math.exp(-15.5 * safeDt);
   const armSign = char.torso?.userData?.isHeroGlb ? -1 : 1;
+  const slopeFwd = THREE.MathUtils.clamp(opts?.slopeFwd ?? 0, -0.45, 0.45);
+  const slopeRight = THREE.MathUtils.clamp(opts?.slopeRight ?? 0, -0.45, 0.45);
+  const landingSquash = THREE.MathUtils.clamp(opts?.landingSquash ?? 0, 0, 1);
 
   let targetLegL = 0;
   let targetLegR = 0;
@@ -1055,10 +1094,10 @@ export function updateCharacterAnimation(
   let targetArmLZ = 0.11 * armSign;
   let targetArmRZ = -0.11 * armSign;
   let targetTorsoX = 0;
-  let targetTorsoZ = THREE.MathUtils.clamp(turnLean, -0.14, 0.14);
+  let targetTorsoZ = THREE.MathUtils.clamp(turnLean + slopeRight * 0.25, -0.18, 0.18);
   let targetTorsoY = 0.86;
-  let targetHeadX = 0;
-  let targetHeadY = THREE.MathUtils.clamp(turnLean * 0.9, -0.28, 0.28);
+  let targetHeadX = THREE.MathUtils.clamp(opts?.lookAtPitch ?? 0, -0.35, 0.35);
+  let targetHeadY = THREE.MathUtils.clamp(turnLean * 0.9 + (opts?.lookAtYaw ?? 0), -0.55, 0.55);
 
   if (state === 'idle' || state === 'carry') {
     const breath = Math.sin(char.phase) * 0.025;
@@ -1078,14 +1117,16 @@ export function updateCharacterAnimation(
     }
     targetHeadX = Math.sin(char.phase * 0.45) * 0.03;
     targetHeadY += Math.sin(char.phase * 0.28) * 0.08;
-  } else if (state === 'walk' || state === 'run') {
-    const amp = state === 'run' ? 0.78 : 0.48;
+  } else if (state === 'walk' || state === 'run' || state === 'wade') {
+    const isWade = state === 'wade';
+    const amp = state === 'run' ? 0.78 : isWade ? 0.56 : 0.48;
     const s = Math.sin(char.phase);
-    targetLegL = s * amp;
-    targetLegR = -s * amp;
-    // Knees bend backward (-X rotation folds shin toward +Z behind leg)
-    targetKneeL = -Math.max(0.06, -Math.cos(char.phase) * (state === 'run' ? 0.85 : 0.42) + 0.12);
-    targetKneeR = -Math.max(0.06, Math.cos(char.phase) * (state === 'run' ? 0.85 : 0.42) + 0.12);
+    targetLegL = s * amp + Math.max(0, -slopeFwd) * 0.28;
+    targetLegR = -s * amp + Math.max(0, -slopeFwd) * 0.28;
+    // Knees bend backward (-X rotation folds shin toward +Z behind leg) + high lift when wading
+    const kneeGain = state === 'run' ? 0.85 : isWade ? 0.72 : 0.42;
+    targetKneeL = -Math.max(0.06, -Math.cos(char.phase) * kneeGain + (isWade ? 0.28 : 0.12));
+    targetKneeR = -Math.max(0.06, Math.cos(char.phase) * kneeGain + (isWade ? 0.28 : 0.12));
 
     if (carrying) {
       targetArmL = 0.64;
@@ -1095,12 +1136,20 @@ export function updateCharacterAnimation(
       targetArmLZ = 0.12 * armSign;
       targetArmRZ = -0.12 * armSign;
       targetTorsoX = -0.07 - carryWeightFactor * 0.09;
+    } else if (isWade) {
+      targetArmL = -s * 0.35 + 0.18;
+      targetArmR = s * 0.35 + 0.18;
+      targetArmLZ = 0.32 * armSign;
+      targetArmRZ = -0.32 * armSign;
+      targetElbowL = 0.52;
+      targetElbowR = 0.52;
+      targetTorsoX = -0.08;
     } else {
       targetArmL = -s * amp * 0.78;
       targetArmR = s * amp * 0.78;
       targetElbowL = state === 'run' ? 0.95 : 0.25 + Math.max(0, -s) * 0.22;
       targetElbowR = state === 'run' ? 0.95 : 0.25 + Math.max(0, s) * 0.22;
-      targetTorsoX = state === 'run' ? -0.14 : -0.04;
+      targetTorsoX = (state === 'run' ? -0.14 : -0.04) + slopeFwd * 0.24;
     }
     targetTorsoY = 0.86 + Math.abs(Math.cos(char.phase)) * (state === 'run' ? 0.05 : 0.022);
 
@@ -1108,6 +1157,27 @@ export function updateCharacterAnimation(
     if (half !== char.lastStepHalf) {
       char.lastStepHalf = half;
       if (onFootstep) onFootstep();
+    }
+  } else if (state === 'crouch' || state === 'crouch_walk') {
+    const isMoving = state === 'crouch_walk';
+    const s = isMoving ? Math.sin(char.phase) : 0;
+    const breath = Math.sin(char.phase * 0.9) * 0.015;
+    targetLegL = 0.76 + s * 0.36;
+    targetLegR = 0.76 - s * 0.36;
+    targetKneeL = -1.26 - (isMoving ? Math.max(0, -Math.cos(char.phase)) * 0.22 : 0);
+    targetKneeR = -1.26 - (isMoving ? Math.max(0, Math.cos(char.phase)) * 0.22 : 0);
+    targetArmL = carrying ? 0.65 : 0.26 - s * 0.24 + breath;
+    targetArmR = carrying ? 0.65 : 0.26 + s * 0.24 - breath;
+    targetElbowL = carrying ? 0.82 : 0.58;
+    targetElbowR = carrying ? 0.82 : 0.58;
+    targetTorsoX = -0.22;
+    targetTorsoY = 0.58 + (isMoving ? Math.abs(Math.cos(char.phase)) * 0.018 : 0);
+    if (isMoving) {
+      const half = Math.floor(char.phase / Math.PI);
+      if (half !== char.lastStepHalf) {
+        char.lastStepHalf = half;
+        if (onFootstep) onFootstep();
+      }
     }
   } else if (state === 'jump') {
     targetLegL = 0.38;
@@ -1199,6 +1269,15 @@ export function updateCharacterAnimation(
     targetElbowR = 0.65;
     targetTorsoY = 0.64;
   }
+
+  // Slope pelvis drop + landing squash IK so feet stay planted on Thar sand dunes & stairs
+  const slopeDrop = Math.abs(slopeFwd) * 0.14 + Math.abs(slopeRight) * 0.08;
+  const squashDrop = landingSquash * 0.16;
+  targetTorsoY = Math.max(0.48, targetTorsoY - slopeDrop - squashDrop);
+  targetKneeL -= landingSquash * 0.42 + Math.abs(slopeFwd) * 0.22;
+  targetKneeR -= landingSquash * 0.42 + Math.abs(slopeFwd) * 0.22;
+  targetLegL += landingSquash * 0.22;
+  targetLegR += landingSquash * 0.22;
 
   if (char.legL) char.legL.rotation.x = lerp(char.legL.rotation.x, targetLegL, k);
   if (char.legR) char.legR.rotation.x = lerp(char.legR.rotation.x, targetLegR, k);

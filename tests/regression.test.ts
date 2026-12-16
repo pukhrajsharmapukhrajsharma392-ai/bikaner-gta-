@@ -2,10 +2,21 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import test from 'node:test';
-import type * as THREE from 'three';
+import * as THREE from 'three';
 import { SpatialBoxGrid } from '../src/systems/spatial_grid';
 import { stepVehicleDynamics, VEHICLE_HULLS } from '../src/systems/vehicle_physics';
 import type { VehicleInstance } from '../src/world';
+import {
+  classifySurfaceMaterial,
+  getTharDuneMask,
+  sampleTerrainHeight,
+  sampleTerrainSurface,
+} from '../src/systems/terrain_system';
+import { buildGisWaterBasin, sampleGerstnerWave } from '../src/systems/soorsagar_water';
+import { WaterManager } from '../src/systems/water_manager';
+import { CameraController } from '../src/systems/camera_controller';
+import { NpcAiSystem } from '../src/systems/npc_ai';
+import { WEATHER_LABELS } from '../src/marwari';
 import {
   BIKANER_GIS_LANDMARKS,
   BIKANER_GIS_ROADS,
@@ -460,4 +471,191 @@ test('SpatialBoxGrid height filtering, Kote Gate lane clearance, save health cla
       `Missing wheel pivot ${expectedWheel} in ${rel}`
     );
   }
+});
+
+test('BikanerTerrainSystem preserves city/roads/lakes flat while sculpting outer Thar dunes & normals', () => {
+  // Paved city plateau & main highways remain strictly flush (0.012m)
+  assert.equal(getTharDuneMask(0, 0), 0);
+  assert.equal(sampleTerrainHeight(0, 0), 0.012);
+  assert.equal(sampleTerrainHeight(120, -161), 0.012);
+  assert.equal(classifySurfaceMaterial(0, -161, 0), 'asphalt');
+  assert.equal(classifySurfaceMaterial(240, -210, 0), 'sandstone');
+  assert.equal(classifySurfaceMaterial(240, -210, 4.1), 'wood_tile');
+
+  // Soorsagar Lake bed cleanly excavated (-3.4m)
+  assert.equal(sampleTerrainHeight(459, -439), -3.4);
+
+  // Outer Thar Desert perimeter raises undulating sand dunes with valid surface normals
+  let maxDune = 0;
+  for (let x = 2050; x <= 2350; x += 40) {
+    const h = sampleTerrainHeight(x, 420);
+    if (h > maxDune) maxDune = h;
+  }
+  assert.ok(maxDune > 1.0, `Expected rising Thar Desert dunes beyond 2km ring road, got max ${maxDune}`);
+  const desertSample = sampleTerrainSurface(2160, 420, maxDune);
+  assert.equal(desertSample.surface, 'desert_sand');
+  assert.ok(desertSample.normalY > 0.7 && desertSample.normalY <= 1.0001);
+});
+
+test('WaterManager 4-point Archimedes buoyancy & Gerstner waves keep craft afloat without sinking', () => {
+  const matStone = new THREE.MeshBasicMaterial();
+  const soorsagar = buildGisWaterBasin(
+    'soorsagar_lake',
+    SOORSAGAR_LAKE_POLYGON,
+    matStone,
+    matStone,
+    matStone,
+    false
+  );
+  const wm = new WaterManager();
+  wm.registerLakes([soorsagar]);
+  const craft = wm.addRowboat('test_boat', 459, -439, 0.3);
+
+  for (let i = 0; i < 60; i++) {
+    wm.stepBuoyancy(0.02, i * 0.02, 1.5);
+  }
+  const wave = sampleGerstnerWave(459, -439, 1.2, 1.5);
+  assert.ok(Math.abs(wave.height) > 0, 'Expected active Gerstner wave height');
+  assert.ok(craft.y > -0.6 && craft.y < 0.2, `Expected buoyant craft afloat near -0.22, got ${craft.y}`);
+  assert.ok(wm.getCameraSubmergence(new THREE.Vector3(459, -1.1, -439), 1.2, 1.5) > 0.6);
+  assert.equal(wm.getCameraSubmergence(new THREE.Vector3(459, 1.8, -439), 1.2, 1.5), 0);
+});
+
+test('CameraController handles obstacle push-in, damped recovery, invertY sensitivity, and trauma decay', () => {
+  const cam = new THREE.PerspectiveCamera(58, 16 / 9, 0.1, 2000);
+  const ctrl = new CameraController(cam);
+  ctrl.setSettings({ sensitivity: 1.5, invertY: true, baseFov: 60, dynamicFov: true });
+
+  const startPitch = ctrl.pitch;
+  ctrl.rotateInput(0, 20, false);
+  assert.ok(ctrl.pitch < startPitch, 'invertY should tilt pitch opposite positive deltaY');
+
+  // Push camera inward sharply when an obstacle blocks at 1.6m
+  const p = new THREE.Vector3(0, 0, 22);
+  ctrl.update({
+    dt: 0.02,
+    playerPos: p,
+    playerVelX: 0,
+    playerVelZ: 0,
+    isFirstPerson: false,
+    isCrouching: false,
+    isSprinting: false,
+    inShop: false,
+    vehicleSpeed: 0,
+    vehicleMaxSpeed: 30,
+    inVehicle: false,
+    castRapierDistance: () => 1.6,
+  });
+  const obstructedDist = cam.position.distanceTo(new THREE.Vector3(0, 1.58, 22));
+  assert.ok(obstructedDist < 2.6, `Expected camera push-in < 2.6m, got ${obstructedDist}`);
+
+  // Recover smoothly outward once obstruction leaves
+  for (let i = 0; i < 45; i++) {
+    ctrl.update({
+      dt: 0.02,
+      playerPos: p,
+      playerVelX: 0,
+      playerVelZ: 0,
+      isFirstPerson: false,
+      isCrouching: false,
+      isSprinting: false,
+      inShop: false,
+      vehicleSpeed: 0,
+      vehicleMaxSpeed: 30,
+      inVehicle: false,
+      castRapierDistance: () => 12,
+    });
+  }
+  const recoveredDist = cam.position.distanceTo(new THREE.Vector3(0, 1.58, 22));
+  assert.ok(recoveredDist > 4.2, `Expected damped recovery > 4.2m, got ${recoveredDist}`);
+
+  ctrl.addTrauma(0.9);
+  assert.ok(ctrl.getTrauma() > 0.8);
+  for (let i = 0; i < 30; i++) {
+    ctrl.update({
+      dt: 0.02,
+      playerPos: p,
+      playerVelX: 0,
+      playerVelZ: 0,
+      isFirstPerson: false,
+      isCrouching: false,
+      isSprinting: false,
+      inShop: false,
+      vehicleSpeed: 0,
+      vehicleMaxSpeed: 30,
+      inVehicle: false,
+    });
+  }
+  assert.equal(ctrl.getTrauma(), 0);
+});
+
+test('NpcAiSystem Yuka FSM transitions, AI LOD tiers, weather shelter, and Recast/Detour C++ WASM init', async () => {
+  const ai = new NpcAiSystem();
+  const walkBrain = ai.registerNpc('npc_0', 'pedestrian', new THREE.Vector3(2, 0, 10), new THREE.Vector3(20, 0, 10), 1.5);
+  const secBrain = ai.registerNpc('npc_sec', 'security', new THREE.Vector3(10, 0, 10), new THREE.Vector3(18, 0, 12), 1.5);
+
+  const okWasm = await ai.initRecastNavigation([
+    { minX: -6, maxX: -2, minZ: -2, maxZ: 2 },
+    { minX: 12, maxX: 18, minZ: -12, maxZ: -6 },
+  ]);
+  assert.equal(okWasm, true, 'Expected C++ Recast/Detour WASM NavMesh & Crowd to initialize');
+  assert.equal(ai.isRecastWasmReady(), true);
+
+  // Clear day stroll vs security patrol
+  ai.step(
+    {
+      dt: 0.02,
+      hourOfDay: 11,
+      weather: 'clear',
+      playerPos: new THREE.Vector3(0, 0, 0),
+      hornPos: null,
+      colliders: [],
+    },
+    () => false
+  );
+  assert.equal(walkBrain.mode, 'stroll');
+  assert.equal(secBrain.mode, 'patrol');
+
+  // Thunderstorm causes regular pedestrian to run for covered shelter while security stays on duty
+  assert.ok(WEATHER_LABELS.thunderstorm.length > 0);
+  ai.step(
+    {
+      dt: 0.02,
+      hourOfDay: 16,
+      weather: 'thunderstorm',
+      playerPos: new THREE.Vector3(0, 0, 0),
+      hornPos: null,
+      colliders: [],
+    },
+    () => false
+  );
+  assert.equal(walkBrain.mode, 'shelter');
+  assert.equal(walkBrain.desiredAnim, 'run');
+  assert.equal(secBrain.mode, 'patrol');
+
+  // Horn triggers panic flee mode with cooldown hysteresis
+  ai.step(
+    {
+      dt: 0.02,
+      hourOfDay: 16,
+      weather: 'clear',
+      playerPos: new THREE.Vector3(0, 0, 0),
+      hornPos: new THREE.Vector3(walkBrain.worldPos.x + 1, 0, walkBrain.worldPos.z),
+      colliders: [],
+    },
+    () => false
+  );
+  assert.equal(walkBrain.mode, 'flee');
+  assert.equal(ai.computeLodTier(20 * 20), 'full');
+  assert.equal(ai.computeLodTier(60 * 60), 'medium');
+  assert.equal(ai.computeLodTier(120 * 120), 'low');
+  assert.equal(ai.computeLodTier(200 * 200), 'culled');
+
+  // Camera sensitivity & FOV sanitization persistence check
+  const tampered = createDefaultSaveState();
+  tampered.graphicsSettings.cameraSensitivity = 99;
+  tampered.graphicsSettings.cameraFov = 12;
+  const clean = sanitizeSaveState(tampered)!;
+  assert.equal(clean.graphicsSettings.cameraSensitivity, 2.5);
+  assert.equal(clean.graphicsSettings.cameraFov, 48);
 });

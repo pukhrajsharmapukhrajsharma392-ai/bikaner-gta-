@@ -61,6 +61,14 @@ export class AudioEngine {
   };
 
   private ambienceGain: GainNode | null = null;
+  private ambienceFilter: BiquadFilterNode | null = null;
+  private windGain: GainNode | null = null;
+  private windFilter: BiquadFilterNode | null = null;
+  private waterGain: GainNode | null = null;
+  private reverbDelay: DelayNode | null = null;
+  private reverbReturn: GainNode | null = null;
+  private isInteriorAcoustic = false;
+  private birdCooldown = 3.5;
   private activeVoSource: AudioBufferSourceNode | null = null;
   private activeVoElement: HTMLAudioElement | null = null;
   private activeVoPriority: 'low' | 'normal' | 'high' = 'low';
@@ -74,7 +82,12 @@ export class AudioEngine {
   public applySettings(next: AudioSettings): void {
     this.settings = { ...next };
     if (this.bgm) this.bgm.volume = this.settings.muted ? 0 : this.settings.bgmVolume;
-    if (this.ambienceGain) this.ambienceGain.gain.value = this.settings.muted ? 0 : 0.04;
+    const muted = this.settings.muted;
+    if (this.ambienceGain) this.ambienceGain.gain.value = muted ? 0 : 0.04;
+    if (muted) {
+      if (this.windGain) this.windGain.gain.value = 0;
+      if (this.waterGain) this.waterGain.gain.value = 0;
+    }
   }
 
   public registerVoiceAssetPack(map: Record<string, string>): void {
@@ -209,6 +222,7 @@ export class AudioEngine {
     filter.type = 'bandpass';
     filter.frequency.value = 340;
     filter.Q.value = 0.7;
+    this.ambienceFilter = filter;
 
     this.ambienceGain = this.ctx.createGain();
     this.ambienceGain.gain.value = this.settings.muted ? 0 : 0.04;
@@ -217,6 +231,140 @@ export class AudioEngine {
     filter.connect(this.ambienceGain);
     this.ambienceGain.connect(this.ctx.destination);
     src.start();
+
+    // Spatial desert wind & thunderbed oscillator/noise channel
+    const windSrc = this.ctx.createBufferSource();
+    windSrc.buffer = buf;
+    windSrc.loop = true;
+    windSrc.playbackRate.value = 0.75;
+    this.windFilter = this.ctx.createBiquadFilter();
+    this.windFilter.type = 'bandpass';
+    this.windFilter.frequency.value = 280;
+    this.windFilter.Q.value = 1.6;
+    this.windGain = this.ctx.createGain();
+    this.windGain.gain.value = 0;
+    windSrc.connect(this.windFilter);
+    this.windFilter.connect(this.windGain);
+    this.windGain.connect(this.ctx.destination);
+    windSrc.start();
+
+    // Spatial Soorsagar shoreline wave-lap channel
+    const waterSrc = this.ctx.createBufferSource();
+    waterSrc.buffer = buf;
+    waterSrc.loop = true;
+    waterSrc.playbackRate.value = 1.15;
+    const waterFilter = this.ctx.createBiquadFilter();
+    waterFilter.type = 'lowpass';
+    waterFilter.frequency.value = 520;
+    this.waterGain = this.ctx.createGain();
+    this.waterGain.gain.value = 0;
+    waterSrc.connect(waterFilter);
+    waterFilter.connect(this.waterGain);
+    this.waterGain.connect(this.ctx.destination);
+    waterSrc.start();
+
+    // Lightweight acoustic delay slap-back for palace/temple sandstone interiors
+    this.reverbDelay = this.ctx.createDelay(0.25);
+    this.reverbDelay.delayTime.value = 0.068;
+    this.reverbReturn = this.ctx.createGain();
+    this.reverbReturn.gain.value = 0.22;
+    this.reverbDelay.connect(this.reverbReturn);
+    this.reverbReturn.connect(this.ctx.destination);
+  }
+
+  public updateSpatialAmbience(opts: {
+    dt: number;
+    windStrength: number;
+    distToNearestLake: number;
+    hourOfDay: number;
+    inInterior: boolean;
+    isNearParkOrFort: boolean;
+    justStruckThunder?: boolean;
+    isRain?: boolean;
+  }): void {
+    this.isInteriorAcoustic = opts.inInterior;
+    if (!this.ctx || !this.unlocked || this.settings.muted) return;
+
+    const now = this.ctx.currentTime;
+    const sfxMul = this.settings.sfxVolume;
+
+    // 1. Desert wind fades subtly indoors and swells during dust storms / dusk gusts
+    const targetWind = (opts.inInterior ? 0.15 : 1.0) * Math.min(0.16, opts.windStrength * 0.07) * sfxMul;
+    if (this.windGain && this.windFilter) {
+      this.windGain.gain.setTargetAtTime(targetWind, now, 0.25);
+      this.windFilter.frequency.setTargetAtTime(220 + opts.windStrength * 260, now, 0.25);
+    }
+
+    // 2. City street ambience ducks naturally indoors & transforms frequency profile
+    if (this.ambienceGain && this.ambienceFilter) {
+      const targetCity = (opts.inInterior ? 0.015 : opts.isRain ? 0.065 : 0.042) * Math.max(0.25, sfxMul);
+      this.ambienceGain.gain.setTargetAtTime(targetCity, now, 0.2);
+      this.ambienceFilter.frequency.setTargetAtTime(opts.inInterior ? 180 : 360, now, 0.2);
+    }
+
+    // 3. Lake water lapping proximity attenuation (0..115m)
+    if (this.waterGain) {
+      const prox = Math.max(0, 1 - opts.distToNearestLake / 115);
+      const targetWater = (opts.inInterior ? 0 : prox * prox * 0.095) * sfxMul;
+      this.waterGain.gain.setTargetAtTime(targetWater, now, 0.2);
+    }
+
+    // 4. Thunderstorm bass thunder rumble when lightning strikes
+    if (opts.justStruckThunder) {
+      this.playThunder();
+    }
+
+    // 5. Daytime Rajasthani garden & fort courtyard birdsong chirps
+    if (!opts.inInterior && !opts.isRain && opts.hourOfDay >= 6 && opts.hourOfDay <= 18.5 && opts.isNearParkOrFort) {
+      this.birdCooldown -= opts.dt;
+      if (this.birdCooldown <= 0) {
+        this.birdCooldown = 4.5 + Math.random() * 6.5;
+        this.playBirdChirp();
+      }
+    }
+  }
+
+  public playThunder(): void {
+    if (!this.ctx || !this.unlocked || this.settings.muted) return;
+    const t = this.ctx.currentTime;
+    const vol = Math.min(0.45, 0.35 * this.settings.sfxVolume);
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(115, t);
+    osc.frequency.exponentialRampToValueAtTime(34, t + 1.45);
+    g.gain.setValueAtTime(0.001, t);
+    g.gain.linearRampToValueAtTime(vol, t + 0.06);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 1.65);
+    const lp = this.ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = 185;
+    osc.connect(lp);
+    lp.connect(g);
+    g.connect(this.ctx.destination);
+    osc.start(t);
+    osc.stop(t + 1.7);
+  }
+
+  private playBirdChirp(): void {
+    if (!this.ctx || !this.unlocked || this.settings.muted) return;
+    const t = this.ctx.currentTime;
+    const vol = Math.min(0.08, 0.06 * this.settings.sfxVolume);
+    for (let i = 0; i < 2; i++) {
+      const st = t + i * 0.14;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(2400 + Math.random() * 500, st);
+      osc.frequency.exponentialRampToValueAtTime(3600 + Math.random() * 600, st + 0.06);
+      g.gain.setValueAtTime(0.001, st);
+      g.gain.linearRampToValueAtTime(vol, st + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.001, st + 0.09);
+      osc.connect(g);
+      g.connect(this.ctx.destination);
+      osc.start(st);
+      osc.stop(st + 0.1);
+    }
   }
 
   private async preloadBuffer(target: Map<string, AudioBuffer>, key: string, url: string): Promise<void> {
@@ -283,6 +431,9 @@ export class AudioEngine {
       src.connect(filter);
       filter.connect(gain);
       gain.connect(this.ctx.destination);
+      if (this.isInteriorAcoustic && this.reverbDelay) {
+        gain.connect(this.reverbDelay);
+      }
       src.start();
     }
   }

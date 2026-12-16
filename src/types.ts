@@ -1,6 +1,6 @@
 export type ScreenMode = 'title' | 'intro' | 'playing' | 'gameover';
 
-export type WeatherType = 'clear' | 'cloudy' | 'dusty' | 'rain';
+export type WeatherType = 'clear' | 'cloudy' | 'dusty' | 'rain' | 'thunderstorm';
 
 export type CameraMode = 'third' | 'first';
 
@@ -14,11 +14,14 @@ export interface GraphicsSettings {
   textures: 'low' | 'medium' | 'high';
   antialiasing: 'off' | 'fxaa' | 'msaa4';
   viewDistance: 'near' | 'medium' | 'far';
-  effects: boolean; // bloom & atmospheric particles
+  effects: boolean; // bloom, AO & atmospheric particles
   motionBlur: boolean;
   vsync: boolean;
   showFps: boolean;
   touchMode?: 'auto' | 'on' | 'off';
+  cameraSensitivity?: number;
+  cameraInvertY?: boolean;
+  cameraFov?: number;
 }
 
 export type SnackId = 'kachori' | 'samosa' | 'bhujia' | 'mirchi_bada' | 'jalebi' | 'chai';
@@ -57,6 +60,9 @@ export type AnimState =
   | 'idle'
   | 'walk'
   | 'run'
+  | 'crouch'
+  | 'crouch_walk'
+  | 'wade'
   | 'jump'
   | 'work'
   | 'sit'

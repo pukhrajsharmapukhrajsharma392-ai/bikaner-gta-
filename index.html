@@ -1056,20 +1056,21 @@
       font-size: 12.5px;
       color: var(--muted-sand);
     }
-    .sim-settings-section h3, .sim-modal-body h3 { margin: 0 0 8px; font-size: 15px; color: var(--brass-gold); }
+    .sim-settings-section { margin-bottom: 10px; }
+    .sim-settings-section h3, .sim-modal-body h3 { margin: 0 0 6px; font-size: 14.5px; color: var(--brass-gold); }
     .sim-preset-row {
       display: grid;
       grid-template-columns: repeat(4, minmax(0, 1fr));
-      gap: 8px;
-      margin-bottom: 12px;
+      gap: 7px;
+      margin-bottom: 9px;
     }
     @media (max-width: 640px) {
       .sim-preset-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     }
     .sim-form-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-      gap: 12px;
+      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+      gap: 9px;
     }
     .sim-form-grid label, .sim-audio-grid label {
       display: flex;
@@ -1268,7 +1269,9 @@
       z-index: 35;
     }
     /* Responsive & Native Touch Overrides (keep at end of stylesheet so cascade wins) */
+    #engine-stats-panel { left: 186px; bottom: 12px; }
     body.touch-ui-active #hud-bottom-left { bottom: calc(182px + env(safe-area-inset-bottom)); left: max(10px, env(safe-area-inset-left)); }
+    body.touch-ui-active #engine-stats-panel { left: 186px; bottom: calc(182px + env(safe-area-inset-bottom)); }
     body.touch-ui-active #hud-bottom-right { bottom: calc(182px + env(safe-area-inset-bottom)); right: max(10px, env(safe-area-inset-right)); }
     body.touch-ui-active #hud-bottom-center { bottom: calc(182px + env(safe-area-inset-bottom)); }
     @media (pointer: coarse) {
@@ -1318,6 +1321,7 @@
       .hud-btn-row .btn-sm { font-size: 9.5px; padding: 3px 2px; min-height: 26px; }
       #hud-center-top { top: 215px; right: max(6px, env(safe-area-inset-right)); left: auto; transform: none; max-width: calc(53vw - 8px); }
       #hud-bottom-left { padding: 4px; left: max(6px, env(safe-area-inset-left)); bottom: max(8px, env(safe-area-inset-bottom)); }
+      #engine-stats-panel { left: 96px; bottom: max(8px, env(safe-area-inset-bottom)); }
       #minimap-canvas { width: 76px; height: 76px; }
       #hud-bottom-right { width: 162px; padding: 5px 7px; right: max(6px, env(safe-area-inset-right)); bottom: max(8px, env(safe-area-inset-bottom)); }
       .stat-row { margin: 1.5px 0; gap: 4px; font-size: 10px; }
@@ -1326,6 +1330,7 @@
       #hud-bottom-center { left: 50%; transform: translateX(-50%); bottom: calc(154px + env(safe-area-inset-bottom)); max-width: 92vw; }
       body.touch-ui-active #hud-left-col { max-height: calc(100dvh - 300px); }
       body.touch-ui-active #hud-bottom-left { bottom: calc(174px + env(safe-area-inset-bottom)); }
+      body.touch-ui-active #engine-stats-panel { left: 96px; bottom: calc(174px + env(safe-area-inset-bottom)); }
       body.touch-ui-active #hud-bottom-right { bottom: calc(174px + env(safe-area-inset-bottom)); }
       body.touch-ui-active #hud-bottom-center { bottom: calc(268px + env(safe-area-inset-bottom)); }
     }
@@ -1341,6 +1346,7 @@
       .qt-steps { max-height: 44px; }
       #hud-center-top { top: 8px; left: 50%; transform: translateX(-50%); max-width: min(260px, calc(100vw - 440px)); }
       body.touch-ui-active #hud-bottom-left { bottom: calc(140px + env(safe-area-inset-bottom)); padding: 4px; }
+      body.touch-ui-active #engine-stats-panel { left: 92px; bottom: calc(140px + env(safe-area-inset-bottom)); }
       body.touch-ui-active #minimap-canvas { width: 72px; height: 72px; }
       body.touch-ui-active #hud-bottom-right { bottom: calc(140px + env(safe-area-inset-bottom)); width: 184px; }
       body.touch-ui-active #hud-bottom-center { bottom: calc(140px + env(safe-area-inset-bottom)); max-width: calc(100vw - 380px); }

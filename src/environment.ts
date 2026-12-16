@@ -98,11 +98,19 @@ export class EnvironmentSystem {
   private tmpHemiGnd = new THREE.Color();
   private tmpWeatherTint = new THREE.Color();
   private tmpSunDir = new THREE.Vector3(0.4, 0.7, 0.5).normalize();
+  private windStrength = 1.0;
+  public lightningFlash = 0;
+  public justStruckThunder = false;
+  private nextLightningTimer = 14;
   public readonly roadPuddleUniforms: RoadPuddleUniforms = {
     uRainWetness: { value: 0 },
     uTime: { value: 0 },
   };
   private currentDrivingMode = false;
+
+  public getWindStrength(): number {
+    return this.windStrength;
+  }
 
   public getSunDir(): THREE.Vector3 {
     return this.tmpSunDir;
@@ -226,7 +234,11 @@ export class EnvironmentSystem {
     });
     this.skyMesh = new THREE.Mesh(new THREE.SphereGeometry(2350, 32, 20), this.skyMat);
     this.skyMesh.renderOrder = -1;
+    this.skyMesh.frustumCulled = false;
     scene.add(this.skyMesh);
+    if (!scene.background) {
+      scene.background = new THREE.Color(0x9bc0e0);
+    }
 
     this.hemiLight = new THREE.HemisphereLight(0xffeacc, 0x946845, 1.45);
     scene.add(this.hemiLight);
@@ -504,6 +516,9 @@ export class EnvironmentSystem {
     let starAmt = THREE.MathUtils.lerp(k0.stars, k1.stars, t);
     let cloudDensity = 0.34;
 
+    this.justStruckThunder = false;
+    this.lightningFlash = Math.max(0, this.lightningFlash - dt * 3.8);
+
     if (weather === 'cloudy') {
       topCol.lerp(this.tmpWeatherTint.setHex(0x7b8590), 0.56);
       horCol.lerp(this.tmpWeatherTint.setHex(0xb6bcc2), 0.56);
@@ -511,6 +526,7 @@ export class EnvironmentSystem {
       fogDens += 0.0018;
       cloudDensity = 0.78;
       starAmt *= 0.25;
+      this.windStrength += (1.15 - this.windStrength) * Math.min(1, dt * 1.5);
     } else if (weather === 'dusty') {
       topCol.lerp(this.tmpWeatherTint.setHex(0xc89a64), 0.66);
       horCol.lerp(this.tmpWeatherTint.setHex(0xdfb37b), 0.72);
@@ -518,6 +534,7 @@ export class EnvironmentSystem {
       fogDens = 0.0098;
       cloudDensity = 0.52;
       starAmt *= 0.2;
+      this.windStrength += (2.15 - this.windStrength) * Math.min(1, dt * 1.8);
     } else if (weather === 'rain') {
       topCol.lerp(this.tmpWeatherTint.setHex(0x465461), 0.72);
       horCol.lerp(this.tmpWeatherTint.setHex(0x7c8892), 0.72);
@@ -525,6 +542,28 @@ export class EnvironmentSystem {
       fogDens = 0.0076;
       cloudDensity = 0.94;
       starAmt = 0.0;
+      this.windStrength += (1.65 - this.windStrength) * Math.min(1, dt * 1.8);
+    } else if (weather === 'thunderstorm') {
+      topCol.lerp(this.tmpWeatherTint.setHex(0x28323e), 0.84);
+      horCol.lerp(this.tmpWeatherTint.setHex(0x525d69), 0.82);
+      sunIntensity *= 0.34;
+      fogDens = 0.0092;
+      cloudDensity = 0.99;
+      starAmt = 0.0;
+      this.windStrength += (2.55 - this.windStrength) * Math.min(1, dt * 2.2);
+
+      this.nextLightningTimer -= dt;
+      if (this.nextLightningTimer <= 0) {
+        this.nextLightningTimer = 6.5 + Math.random() * 11.5;
+        this.lightningFlash = 0.95;
+        this.justStruckThunder = true;
+      }
+      if (this.lightningFlash > 0.01) {
+        sunIntensity += this.lightningFlash * 3.2;
+        horCol.lerp(this.tmpWeatherTint.setHex(0xdbe8ff), this.lightningFlash * 0.55);
+      }
+    } else {
+      this.windStrength += (0.85 - this.windStrength) * Math.min(1, dt * 1.2);
     }
 
     this.skyMat.uniforms.topColor.value.copy(topCol);
@@ -546,6 +585,9 @@ export class EnvironmentSystem {
     if (this.scene.fog instanceof THREE.FogExp2) {
       this.scene.fog.color.copy(horCol);
       this.scene.fog.density = fogDens;
+    }
+    if (this.scene.background instanceof THREE.Color) {
+      this.scene.background.copy(horCol).lerp(topCol, 0.25);
     }
 
     // Refresh PMREM environment map smoothly when time or weather shifts noticeably
@@ -581,13 +623,14 @@ export class EnvironmentSystem {
     }
 
     // Road specular sheen & rain puddle GLSL uniform transitions
-    const targetWet = weather === 'rain' ? 1.0 : 0.0;
+    const isWetWeather = weather === 'rain' || weather === 'thunderstorm';
+    const targetWet = isWetWeather ? 1.0 : 0.0;
     this.roadPuddleUniforms.uRainWetness.value +=
       (targetWet - this.roadPuddleUniforms.uRainWetness.value) * Math.min(1, dt * 1.4);
     this.roadPuddleUniforms.uTime.value = this.elapsed;
 
-    const targetRough = weather === 'rain' ? 0.16 : 0.82;
-    const targetEnv = weather === 'rain' ? 1.45 : 0.75;
+    const targetRough = isWetWeather ? 0.16 : 0.82;
+    const targetEnv = isWetWeather ? 1.45 : 0.75;
     for (const rm of this.roadMaterials) {
       rm.roughness += (targetRough - rm.roughness) * Math.min(1, dt * 2);
       rm.envMapIntensity += (targetEnv - rm.envMapIntensity) * Math.min(1, dt * 2);
@@ -596,14 +639,15 @@ export class EnvironmentSystem {
     // Weather particles & golden sunlit dust motes
     const pMat = this.weatherParticles.material as THREE.PointsMaterial;
     this.weatherParticles.position.set(playerPos.x, 0, playerPos.z);
-    if (weather === 'rain') {
-      pMat.opacity = 0.62;
-      pMat.color.setHex(0xd2e4fa);
-      pMat.size = 0.2;
+    if (isWetWeather) {
+      const stormMul = weather === 'thunderstorm' ? 1.38 : 1.0;
+      pMat.opacity = weather === 'thunderstorm' ? 0.74 : 0.62;
+      pMat.color.setHex(weather === 'thunderstorm' ? 0xb4cbe8 : 0xd2e4fa);
+      pMat.size = 0.22;
       for (let i = 0; i < this.weatherCount; i++) {
         const ix = i * 3;
-        this.weatherPositions[ix + 1] -= dt * 24;
-        this.weatherPositions[ix] -= dt * 2.8;
+        this.weatherPositions[ix + 1] -= dt * 24 * stormMul;
+        this.weatherPositions[ix] -= dt * 3.2 * stormMul;
         if (this.weatherPositions[ix + 1] < 0) this.weatherPositions[ix + 1] = 22;
         if (this.weatherPositions[ix] < -34) this.weatherPositions[ix] = 34;
       }

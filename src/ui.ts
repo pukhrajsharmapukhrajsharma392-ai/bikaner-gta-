@@ -85,6 +85,15 @@ export interface UiCallbacks {
   onBankTransfer: (mode: 'deposit' | 'withdraw', amount: number) => boolean;
   onOpenShopLaptopById: (shopId: string) => void;
   onModalToggle: (open: boolean) => void;
+  getTelemetry?: () => {
+    gpuRenderer: string;
+    hardwareRecommended: string;
+    drawCalls: number;
+    triangles: number;
+    frameMs: number;
+    p95FrameMs: number;
+    recastActive: boolean;
+  };
 }
 
 export class MarwariUI {
@@ -679,6 +688,7 @@ export class MarwariUI {
       getCarried: () => this.latestCarried,
       getFps: () => this.latestFps,
       getLocality: () => (save ? getLocalityName(save.playerPos.x, save.playerPos.z) : 'Bikaner'),
+      getTelemetry: this.cb.getTelemetry,
       closeModal: () => this.closeModal(),
       openModal: (html) => this.openRawModal(html),
       setModalHtml: (html) => {
@@ -1702,6 +1712,7 @@ export class MarwariUI {
         { name: 'Bikaner Junction', x: -760, z: -4, fx: -732, fz: -12, fyaw: Math.PI * 0.5 },
         { name: 'Karni Nagar Mandi', x: 920, z: 920, fx: 916, fz: 920, fyaw: 0 },
         { name: 'Ganga Shahar Gate', x: 0, z: 1450, fx: 0, fz: 1446, fyaw: 0 },
+        { name: 'Thar Desert Dunes', x: 1962, z: 420, fx: 1956, fz: 420, fyaw: -Math.PI * 0.5 },
       ]) {
         const qb = document.createElement('button');
         qb.className = 'small-btn btn-sec';

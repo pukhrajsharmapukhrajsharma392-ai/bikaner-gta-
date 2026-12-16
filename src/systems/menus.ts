@@ -21,6 +21,15 @@ export interface MenuHostCallbacks {
   getCarried: () => CarriedItem | null;
   getFps: () => number;
   getLocality: () => string;
+  getTelemetry?: () => {
+    gpuRenderer: string;
+    hardwareRecommended: string;
+    drawCalls: number;
+    triangles: number;
+    frameMs: number;
+    p95FrameMs: number;
+    recastActive: boolean;
+  };
   closeModal: () => void;
   openModal: (html: string) => void;
   setModalHtml: (html: string) => void;
@@ -162,10 +171,18 @@ export function renderSettingsMenu(host: MenuHostCallbacks): void {
   const g = s.graphicsSettings;
   const a = s.audioSettings;
   const presets: GraphicsPreset[] = ['low', 'medium', 'high', 'ultra'];
+  const telem = host.getTelemetry?.();
+  const telemHtml = telem
+    ? `<div style="margin:6px 0 10px;padding:8px 10px;border-radius:8px;background:rgba(20,16,14,0.75);border:1px solid rgba(194,142,84,0.35);font-size:12px;color:#e8d7bd;line-height:1.45;">
+         <strong>GPU / Engine:</strong> ${esc(telem.gpuRenderer)} • <strong>Auto Rec:</strong> ${esc(telem.hardwareRecommended.toUpperCase())}<br/>
+         <strong>Render Telemetry:</strong> ${toMarwariDigits(telem.drawCalls)} calls • ${toMarwariDigits(telem.triangles)} tris • ${telem.frameMs.toFixed(1)} ms (p95 ${telem.p95FrameMs.toFixed(1)} ms) • <strong>AI WASM:</strong> ${telem.recastActive ? 'Recast/Detour Active' : 'Yuka Grid'}
+       </div>`
+    : '';
 
   const body = `
     <div class="sim-settings-section">
       <h3>Graphics Quality (Current FPS: ${toMarwariDigits(host.getFps())})</h3>
+      ${telemHtml}
       <div class="sim-preset-row">
         ${presets
           .map(
@@ -228,10 +245,22 @@ export function renderSettingsMenu(host: MenuHostCallbacks): void {
         </label>
       </div>
       <div class="sim-check-row">
-        <label><input type="checkbox" id="gs-fx" ${g.effects ? 'checked' : ''} /> Atmosphere Effects & Bloom</label>
-        <label><input type="checkbox" id="gs-mb" ${g.motionBlur ? 'checked' : ''} /> Halka Motion Blur</label>
+        <label><input type="checkbox" id="gs-fx" ${g.effects ? 'checked' : ''} /> Atmosphere Effects & N8AO</label>
+        <label><input type="checkbox" id="gs-mb" ${g.motionBlur ? 'checked' : ''} /> Dynamic Speed FOV</label>
         <label><input type="checkbox" id="gs-vs" ${g.vsync ? 'checked' : ''} /> V-Sync</label>
-        <label><input type="checkbox" id="gs-sfps" ${g.showFps ? 'checked' : ''} /> Screen par FPS dikhao</label>
+        <label><input type="checkbox" id="gs-sfps" ${g.showFps ? 'checked' : ''} /> Screen par FPS & Engine Stats dikhao</label>
+      </div>
+    </div>
+    <div class="sim-settings-section">
+      <h3>Camera Controls</h3>
+      <div class="sim-audio-grid">
+        <label class="sim-check-inline"><input type="checkbox" id="gs-invy" ${g.cameraInvertY ? 'checked' : ''} /> Camera Invert Y-Axis</label>
+        <label>Look Sensitivity: <span id="gs-sens-val">${(g.cameraSensitivity ?? 1.0).toFixed(2)}x</span>
+          <input type="range" id="gs-sens" min="40" max="220" value="${Math.round((g.cameraSensitivity ?? 1.0) * 100)}" />
+        </label>
+        <label>Field of View (FOV): <span id="gs-fov-val">${Math.round(g.cameraFov ?? 58)}°</span>
+          <input type="range" id="gs-fov" min="48" max="78" value="${Math.round(g.cameraFov ?? 58)}" />
+        </label>
       </div>
     </div>
     <div class="sim-settings-section">
@@ -256,7 +285,11 @@ export function renderSettingsMenu(host: MenuHostCallbacks): void {
   document.querySelectorAll('[data-preset]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const p = (btn as HTMLElement).dataset.preset as GraphicsPreset;
-      const next = settingsForPreset(p, s.graphicsSettings.showFps, s.graphicsSettings.touchMode);
+      const next = settingsForPreset(p, s.graphicsSettings.showFps, s.graphicsSettings.touchMode, {
+        cameraSensitivity: s.graphicsSettings.cameraSensitivity,
+        cameraInvertY: s.graphicsSettings.cameraInvertY,
+        cameraFov: s.graphicsSettings.cameraFov,
+      });
       host.onUpdateGraphics(next);
       renderSettingsMenu(host);
     });
@@ -274,6 +307,13 @@ export function renderSettingsMenu(host: MenuHostCallbacks): void {
     const mb = (document.getElementById('gs-mb') as HTMLInputElement).checked;
     const vs = (document.getElementById('gs-vs') as HTMLInputElement).checked;
     const sfps = (document.getElementById('gs-sfps') as HTMLInputElement).checked;
+    const camSens = Number((document.getElementById('gs-sens') as HTMLInputElement)?.value ?? 100) / 100;
+    const camInvY = Boolean((document.getElementById('gs-invy') as HTMLInputElement)?.checked);
+    const camFov = Number((document.getElementById('gs-fov') as HTMLInputElement)?.value ?? 58);
+    const sensLbl = document.getElementById('gs-sens-val');
+    if (sensLbl) sensLbl.textContent = `${camSens.toFixed(2)}x`;
+    const fovLbl = document.getElementById('gs-fov-val');
+    if (fovLbl) fovLbl.textContent = `${Math.round(camFov)}°`;
     host.onUpdateGraphics({
       preset: g.preset,
       resolutionScale: res,
@@ -287,10 +327,16 @@ export function renderSettingsMenu(host: MenuHostCallbacks): void {
       vsync: vs,
       showFps: sfps,
       touchMode,
+      cameraSensitivity: camSens,
+      cameraInvertY: camInvY,
+      cameraFov: camFov,
     });
   };
-  ['gs-res', 'gs-fps', 'gs-shd', 'gs-tex', 'gs-aa', 'gs-dist', 'gs-touch', 'gs-fx', 'gs-mb', 'gs-vs', 'gs-sfps'].forEach((id) => {
+  ['gs-res', 'gs-fps', 'gs-shd', 'gs-tex', 'gs-aa', 'gs-dist', 'gs-touch', 'gs-fx', 'gs-mb', 'gs-vs', 'gs-sfps', 'gs-invy'].forEach((id) => {
     document.getElementById(id)?.addEventListener('change', applyCustomGfx);
+  });
+  ['gs-sens', 'gs-fov'].forEach((id) => {
+    document.getElementById(id)?.addEventListener('input', applyCustomGfx);
   });
 
   document.getElementById('as-mute')?.addEventListener('change', (e) => {
@@ -756,6 +802,7 @@ export function renderTutorialMenu(host: MenuHostCallbacks): void {
           <li><strong>E:</strong> Baat karo, door kholo, pakao, Matka se paani piyo, sawari chalo</li>
           <li><strong>Q:</strong> Haath mein pakda saamaan ya bori neeche rakho</li>
           <li><strong>H:</strong> Vehicle Horn bajao</li>
+          <li><strong>C:</strong> Crouch / Jhooko • <strong>Space:</strong> Jump / Handbrake</li>
           <li><strong>V:</strong> Third-person / First-person camera • <strong>M:</strong> Map • <strong>J:</strong> Mission Diary</li>
           <li><strong>I:</strong> Inventory & Bhandar • <strong>P:</strong> Profile • <strong>Esc:</strong> Pause Menu</li>
         </ul>

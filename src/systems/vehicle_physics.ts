@@ -29,6 +29,9 @@ export interface VehicleHullSpec {
 export interface VehicleStepOptions {
   handbrake?: boolean;
   groundY?: number;
+  surface?: 'asphalt' | 'sandstone' | 'wood_tile' | 'desert_sand';
+  groundNormalX?: number;
+  groundNormalZ?: number;
   onImpact?: (impactSpeed: number) => void;
 }
 
@@ -88,8 +91,10 @@ export function stepVehicleDynamics(
   const outOfFuel = v.data.fuel <= 0;
   const driveThrottle = isBroken || outOfFuel ? (throttle < 0 && v.speed > 0.2 ? throttle : 0) : throttle;
 
-  // Tire longitudinal traction (wet asphalt & handbrake modulate grip realistically)
-  const rainGrip = isRain ? 0.74 : 1.0;
+  // Tire longitudinal traction (wet asphalt, desert sand & handbrake modulate grip realistically)
+  const surface = opts?.surface ?? 'asphalt';
+  const surfaceAccel = surface === 'desert_sand' ? 0.78 : surface === 'sandstone' ? 0.94 : 1.0;
+  const rainGrip = (isRain ? 0.74 : 1.0) * surfaceAccel;
 
   if (handbrake) {
     const brakeDecel = Math.max(11.5, v.data.accel * 1.45) * rainGrip;
@@ -112,7 +117,7 @@ export function stepVehicleDynamics(
       v.speed = Math.max(-hull.maxReverse, v.speed - revAccel * safeDt);
     }
   } else {
-    const rollResist = isRain ? 0.14 : 0.20;
+    const rollResist = surface === 'desert_sand' ? 0.08 : isRain ? 0.14 : 0.20;
     v.speed *= Math.pow(rollResist, safeDt);
     if (Math.abs(v.speed) < 0.08) v.speed = 0;
   }
@@ -140,7 +145,15 @@ export function stepVehicleDynamics(
   const rightX = Math.cos(v.data.rotY);
   const rightZ = -Math.sin(v.data.rotY);
 
-  const slipCoeff = handbrake ? (isRain ? 0.34 : 0.26) : isRain ? 0.14 : 0.055;
+  const slipCoeff = handbrake
+    ? isRain || surface === 'desert_sand'
+      ? 0.36
+      : 0.26
+    : surface === 'desert_sand'
+    ? 0.19
+    : isRain
+    ? 0.14
+    : 0.055;
   const targetSlip = steer * v.speed * slipCoeff;
   dyn.lateralVel += (targetSlip - dyn.lateralVel) * Math.min(1, safeDt * (handbrake || isRain ? 4.2 : 8.5));
 
@@ -240,14 +253,23 @@ export function stepVehicleDynamics(
 
   // Micro suspension bump heave proportional to road travel speed (kept >= 0 above groundY so tires never sink)
   dyn.wheelBumpPhase += Math.abs(v.speed) * safeDt * 2.4;
-  const roadRipple = Math.abs(v.speed) > 1.2 ? Math.sin(dyn.wheelBumpPhase) * 0.011 : 0;
+  const bumpAmp = surface === 'desert_sand' ? 0.022 : 0.011;
+  const roadRipple = Math.abs(v.speed) > 1.2 ? Math.sin(dyn.wheelBumpPhase) * bumpAmp : 0;
   dyn.heaveVel += ((roadRipple - dyn.heave) * 60 - dyn.heaveVel * 11) * safeDt;
   dyn.heave += dyn.heaveVel * safeDt;
 
+  // Align chassis pitch/roll accurately to dune/terrain slopes while preserving suspension weight transfer
+  const gnx = opts?.groundNormalX ?? 0;
+  const gnz = opts?.groundNormalZ ?? 0;
+  const slopeFwd = fwdX * gnx + fwdZ * gnz;
+  const slopeRight = rightX * gnx + rightZ * gnz;
+  const slopePitch = Math.asin(clampNum(slopeFwd, -0.42, 0.42));
+  const slopeRoll = Math.asin(clampNum(-slopeRight, -0.42, 0.42));
+
   v.root.rotation.order = 'YXZ';
   v.root.rotation.y = v.data.rotY;
-  v.root.rotation.x = dyn.pitch;
-  v.root.rotation.z = dyn.roll;
+  v.root.rotation.x = dyn.pitch + slopePitch;
+  v.root.rotation.z = dyn.roll + slopeRoll;
   v.root.position.set(clamped.x, groundY + Math.max(-0.012, dyn.heave), clamped.z);
 
   // Smooth steering visual & accurate wheel rotation matching travel direction

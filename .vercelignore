@@ -1,7 +1,9 @@
 .git/
 .github/
+.agents/
 docs/
 tests/
 .test-tmp/
+GameDevelopmentResources/
 *.log
 node_modules/

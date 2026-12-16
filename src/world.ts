@@ -26,6 +26,8 @@ import {
   buildBikanerGisCity,
   isPointExcludedByRealGisZones,
 } from './systems/bikaner_city_gis';
+import { BikanerTerrainSystem } from './systems/terrain_system';
+import { WaterManager } from './systems/water_manager';
 
 export interface ColliderBox {
   minX: number;
@@ -93,6 +95,8 @@ export interface WorldRefs {
   lodDetails: THREE.Object3D[];
   junagarh: JunagarhRefs;
   bikanerGis: BikanerCityGisRuntime;
+  terrain: BikanerTerrainSystem;
+  waterManager: WaterManager;
 }
 
 const gltfLoader = new GLTFLoader();
@@ -877,31 +881,11 @@ export async function buildBikanerWorld(
     envMapIntensity: 0.6,
   });
 
-  // 1. Sculpted 2 km Radius Bikaner + Outer Thar Desert Terrain (5.4 km x 5.4 km)
-  const duneGeo = new THREE.PlaneGeometry(5400, 5400, 120, 120);
+  // 1. Sculpted 2 km Radius Bikaner + Outer Thar Desert Terrain (5.4 km x 5.4 km via Simplex fBM + Vegetation)
+  const terrain = new BikanerTerrainSystem(scene);
+  const duneGeo = new THREE.PlaneGeometry(5400, 5400, 192, 192);
   duneGeo.rotateX(-Math.PI * 0.5);
-  const posAttr = duneGeo.attributes.position as THREE.BufferAttribute;
-  for (let i = 0; i < posAttr.count; i++) {
-    const vx = posAttr.getX(i);
-    const vz = posAttr.getZ(i);
-    const rad = Math.hypot(vx, vz);
-    if (rad > 2020) {
-      const blend = Math.min(1, (rad - 2020) / 380);
-      const dune =
-        (Math.sin(vx * 0.012) * Math.cos(vz * 0.01) + 0.65 * Math.sin((vx + vz) * 0.008)) * 7.5 + 4.8;
-      posAttr.setY(i, Math.max(0, dune * blend));
-    } else if (
-      isPointInGisPolygon(vx, vz, SOORSAGAR_LAKE_POLYGON, 52) ||
-      isPointInGisPolygon(vx, vz, PUBLIC_PARK_RESERVOIR_POLYGON, 52)
-    ) {
-      // Depress underlying ground cleanly below both lake beds (-3.4m) so zero desert triangles poke through water
-      posAttr.setY(i, -4.2);
-    } else if (rad < 1945) {
-      // Keep base terrain slightly below cityPlinth (0.012m) inside city footprint
-      posAttr.setY(i, -0.18);
-    }
-  }
-  duneGeo.computeVertexNormals();
+  terrain.populateWorldTerrain(duneGeo, desertMat);
   const ground = new THREE.Mesh(duneGeo, desertMat);
   ground.receiveShadow = true;
   scene.add(ground);
@@ -1148,6 +1132,8 @@ export async function buildBikanerWorld(
     junaMats,
     colliders
   );
+  const waterManager = new WaterManager(scene);
+  waterManager.registerLakes(bikanerGis.lakes);
   const junaRoadSign = new THREE.Mesh(
     new THREE.PlaneGeometry(5.6, 1.35),
     new THREE.MeshBasicMaterial({ map: makeMarwariSignTexture('Junagarh Qila — Suraj Pol', 'Maharaja Rai Singhji (1589 AD)') })
@@ -2484,6 +2470,8 @@ export async function buildBikanerWorld(
     lodDetails,
     junagarh,
     bikanerGis,
+    terrain,
+    waterManager,
   };
 }
 

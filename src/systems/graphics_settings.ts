@@ -25,14 +25,23 @@ export function createDefaultGraphicsSettings(): GraphicsSettings {
     motionBlur: false,
     vsync: true,
     showFps: false,
+    cameraSensitivity: 1.0,
+    cameraInvertY: false,
+    cameraFov: 58,
   };
 }
 
 export function settingsForPreset(
   preset: GraphicsPreset,
   currentShowFps = false,
-  currentTouchMode: GraphicsSettings['touchMode'] = 'auto'
+  currentTouchMode: GraphicsSettings['touchMode'] = 'auto',
+  camera?: Pick<GraphicsSettings, 'cameraSensitivity' | 'cameraInvertY' | 'cameraFov'>
 ): GraphicsSettings {
+  const camOpts = {
+    cameraSensitivity: camera?.cameraSensitivity ?? 1.0,
+    cameraInvertY: camera?.cameraInvertY ?? false,
+    cameraFov: camera?.cameraFov ?? 58,
+  };
   if (preset === 'low') {
     return {
       preset,
@@ -47,6 +56,7 @@ export function settingsForPreset(
       vsync: true,
       showFps: currentShowFps,
       touchMode: currentTouchMode,
+      ...camOpts,
     };
   }
   if (preset === 'medium') {
@@ -63,6 +73,7 @@ export function settingsForPreset(
       vsync: true,
       showFps: currentShowFps,
       touchMode: currentTouchMode,
+      ...camOpts,
     };
   }
   if (preset === 'ultra') {
@@ -79,6 +90,7 @@ export function settingsForPreset(
       vsync: true,
       showFps: currentShowFps,
       touchMode: currentTouchMode,
+      ...camOpts,
     };
   }
   return {
@@ -94,6 +106,7 @@ export function settingsForPreset(
     vsync: true,
     showFps: currentShowFps,
     touchMode: currentTouchMode,
+    ...camOpts,
   };
 }
 

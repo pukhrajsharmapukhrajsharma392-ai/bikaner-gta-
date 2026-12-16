@@ -131,6 +131,7 @@ export const WEATHER_LABELS: Record<WeatherType, string> = {
   cloudy: 'Baadal Chhaye',
   dusty: 'Dhool Bhari Aandhi',
   rain: 'Barsaat',
+  thunderstorm: 'Bijli Aandhi-Toofan',
 };
 
 export const PERSONALITY_LABELS: Record<CustomerPersonality, string> = {
