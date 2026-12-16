@@ -137,7 +137,10 @@ export function renderPauseMenu(host: MenuHostCallbacks): void {
       <button class="btn-sec sim-pause-tile" id="pm-controls">📖 Niyam & Controls<span>Keyboard, camera & cooking</span></button>
     </div>
     <div class="sim-pause-foot">
-      <div>Din ${toMarwariDigits(s.day)} • ${formatMarwariTime(s.timeOfDayMinutes)} • ${esc(host.getLocality())}</div>
+      <div style="display:flex;align-items:center;gap:10px;">
+        <img src="assets/branding/bhujiya-world-logo.jpg" alt="Bhujiya World" style="width:36px;height:36px;border-radius:8px;object-fit:cover;border:1px solid rgba(229,183,98,0.65);" />
+        <div>Din ${toMarwariDigits(s.day)} • ${formatMarwariTime(s.timeOfDayMinutes)} • ${esc(host.getLocality())}</div>
+      </div>
       <button class="btn-sec danger-btn" id="pm-title">🏠 Mukhya Menu (Title)</button>
     </div>
   `;

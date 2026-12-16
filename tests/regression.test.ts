@@ -446,9 +446,11 @@ test('SpatialBoxGrid height filtering, Kote Gate lane clearance, save health cla
   const reClean = sanitizeSaveState(clean)!;
   assert.equal(reClean.vehicles[0].health, 0);
 
-  // Verify index.html has no duplicate #game-canvas block and has handbrake + touch pads
+  // Verify index.html has no duplicate #game-canvas block, has brand logo, and has handbrake + touch pads
   const html = readFileSync(resolve(process.cwd(), 'index.html'), 'utf8');
   assert.equal(html.match(/#game-canvas\s*\{/g)?.length ?? 0, 1, 'Expected single deduplicated #game-canvas CSS rule');
+  assert.equal(existsSync(resolve(process.cwd(), 'assets/branding/bhujiya-world-logo.jpg')), true, 'Missing game brand logo asset');
+  assert.equal(html.includes('assets/branding/bhujiya-world-logo.jpg'), true, 'index.html should reference game brand logo');
   for (const id of ['tc-joystick', 'tc-interact', 'tc-gas', 'tc-brake', 'tc-handbrake', 'tc-exit']) {
     assert.equal(html.includes(`id="${id}"`), true, `Missing touch control button: ${id}`);
   }

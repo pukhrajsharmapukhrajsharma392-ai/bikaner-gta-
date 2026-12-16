@@ -4,7 +4,13 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
   <meta name="pillowfort:mobile-ready">
-  <title>Bikaneri Dhandha Simulator 2.0 — Hinglish Edition</title>
+  <title>Bikaneri Dhandha Simulator 2.0 — Bhujiya World</title>
+  <link rel="icon" type="image/jpeg" href="assets/branding/bhujiya-world-logo.jpg">
+  <link rel="apple-touch-icon" href="assets/branding/bhujiya-world-logo.jpg">
+  <meta property="og:title" content="Bikaneri Dhandha Simulator — Bhujiya World">
+  <meta property="og:description" content="3D Open-World Bikaner Business & Life Simulator — Junagarh Fort, Soorsagar Lake, Thar Dunes & Local Vyapar">
+  <meta property="og:image" content="assets/branding/bhujiya-world-logo.jpg">
+  <meta name="theme-color" content="#1b100b">
   <script src="https://www.gstatic.com/pillowfort/storage/v1.js" crossorigin="anonymous"></script><script src="https://www.gstatic.com/pillowfort/touch-gamepad/v1.js" crossorigin="anonymous"></script>
   <script type="importmap">
   {
@@ -127,6 +133,29 @@
         0 18px 46px rgba(0, 0, 0, 0.65),
         inset 0 1px 0 rgba(255, 224, 170, 0.22),
         inset 0 0 0 4px rgba(240, 185, 91, 0.1);
+    }
+
+    .title-logo-badge {
+      width: clamp(96px, 16.5vh, 152px);
+      height: clamp(96px, 16.5vh, 152px);
+      border-radius: 16px;
+      object-fit: cover;
+      display: block;
+      margin: 0 auto 10px;
+      border: 2px solid rgba(229, 183, 98, 0.88);
+      box-shadow:
+        0 12px 30px rgba(0, 0, 0, 0.72),
+        0 0 0 3px rgba(240, 185, 91, 0.18);
+    }
+
+    @media (max-height: 560px) {
+      .title-logo-badge {
+        width: 70px;
+        height: 70px;
+        margin-bottom: 6px;
+        border-radius: 12px;
+      }
+      .title-crest { padding: 12px 22px 14px; }
     }
 
     .title-ornament {
@@ -1362,12 +1391,13 @@
     <!-- Title Screen over Live 3D Bikaner -->
     <div id="title-overlay">
       <div class="title-crest">
+        <img src="assets/branding/bhujiya-world-logo.jpg" alt="Bhujiya World — Authentic Bikaneri Game Logo" class="title-logo-badge" />
         <svg class="title-ornament" viewBox="0 0 140 18" fill="none" aria-hidden="true">
           <path d="M4 9H50M90 9H136" stroke="#f0b95b" stroke-width="1.3" stroke-linecap="round" opacity="0.7"/>
           <path d="M58 9L70 2L82 9L70 16L58 9Z" stroke="#f0b95b" stroke-width="1.4" fill="rgba(240,185,91,0.2)"/>
           <circle cx="70" cy="9" r="2.2" fill="#fdf3e3"/>
         </svg>
-        <div class="title-kicker">Bikaner, Rajasthan • Asli Vyapar Aur Jeevan Simulator 2.0</div>
+        <div class="title-kicker">Bhujiya World • Authentic Bikaneri Simulator 2.0</div>
         <h1 class="title-main">Bikaneri Dhandha Simulator</h1>
         <div class="title-tagline">"Ab click se nahi, asli kaam karke kamaana padega."</div>
       </div>
